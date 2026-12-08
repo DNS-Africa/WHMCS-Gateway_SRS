@@ -74,15 +74,31 @@ class DNSAPI
     /** Decode scheduling metadata only; the API authenticates the token and checks revocation. */
     public static function jwtExpiry(string $jwt): ?int
     {
+        $expiry = self::jwtClaims($jwt)['exp'] ?? null;
+        return is_int($expiry) && $expiry > 0 ? $expiry : null;
+    }
+
+    /**
+     * The registrar a portal token acts as: its `epp_id` claim. registry-api takes the sponsoring registrar of every
+     * request from this claim, not from the portal's database, so a token issued before the portal moved its user to
+     * another EPP username still acts as the registrar named in the token.
+     */
+    public static function jwtRegistrarId(string $jwt): ?string
+    {
+        $registrar = self::jwtClaims($jwt)['epp_id'] ?? null;
+        return is_string($registrar) && $registrar !== '' ? $registrar : null;
+    }
+
+    private static function jwtClaims(string $jwt): array
+    {
         $parts = explode('.', $jwt);
         if (count($parts) !== 3 || in_array('', $parts, true)
             || !preg_match('/^[A-Za-z0-9_-]+$/D', $parts[1])) {
-            return null;
+            return [];
         }
         $payload = base64_decode(strtr($parts[1], '-_', '+/') . str_repeat('=', (4 - strlen($parts[1]) % 4) % 4), true);
         $claims = $payload === false ? null : json_decode($payload, true);
-        $expiry = is_array($claims) ? ($claims['exp'] ?? null) : null;
-        return is_int($expiry) && $expiry > 0 ? $expiry : null;
+        return is_array($claims) ? $claims : [];
     }
 
     /**
@@ -133,7 +149,8 @@ class DNSAPI
             return false;
         }
         $this->bearer = $login['bearer'];
-        $this->epp_username = $login['epp_username'];
+        // A login shared by 5.3.1 stored the portal's answer; the token's own claim is what registry-api acts as.
+        $this->epp_username = self::jwtRegistrarId($login['bearer']) ?? $login['epp_username'];
         self::$tokens[$this->cacheKey] = $login;
         return true;
     }
@@ -153,11 +170,13 @@ class DNSAPI
                 }
                 $this->loggedIn = true;
             }
+            // This call proves the token is accepted and still linked to an active registrar. Its answer is the
+            // portal's current EPP username for the user, which can differ from the registrar the token acts as.
             $identity = $this->getCH($this->portal_api_url . 'auth-epp-username/');
             if (empty($identity['epp_username']) || !is_string($identity['epp_username'])) {
                 throw new RestAPIException('These credentials are not linked to an active Gateway SRS registrar.');
             }
-            $this->epp_username = $identity['epp_username'];
+            $this->epp_username = self::jwtRegistrarId($this->bearer) ?? $identity['epp_username'];
             self::$tokens[$this->cacheKey] = ['bearer' => $this->bearer, 'epp_username' => $this->epp_username,
                 'expires' => self::jwtExpiry($this->bearer) ?? time() + 300];
         } finally {
@@ -884,6 +903,7 @@ class DNSAPI
             return $info;
         }
 
+        /** The sponsoring registrar ID (`rar`) of this account's domains: the registrar the token acts as at the registry. */
         public function registrarId(): string { return $this->epp_username; }
 
         public function domain_info($domain)

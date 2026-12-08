@@ -12,7 +12,9 @@ namespace WHMCS\Module\Registrar\gateway_srs;
 final class RegistryWatch
 {
     public const DIGEST_LIMIT = 50;
-    private const CLOSED_STATUSES = ['Cancelled', 'Transferred Away', 'Fraud'];
+    // Statuses where a registry 404 is expected, not an incident. An Expired domain has lapsed past grace and
+    // redemption, so the registry has deleted it or is about to.
+    private const CLOSED_STATUSES = ['Cancelled', 'Transferred Away', 'Fraud', 'Expired'];
 
     private RuntimeState $state;
     /** @var callable(int[]): array<int, array{domain: string, userid: int, status: string, registrar: string}> */
@@ -66,9 +68,12 @@ final class RegistryWatch
         });
     }
 
+    /** The domain's incident, if it still matters: the same rule as entries(), so the domain page and the banner agree. */
     public function isMissing(array $settings, string $domain): ?array
     {
-        return $this->state->read(self::key($settings))[strtolower(trim($domain))] ?? null;
+        $name = strtolower(trim($domain));
+        $entry = $this->state->read(self::key($settings))[$name] ?? null;
+        return is_array($entry) ? ($this->relevant([$name => $entry])[0] ?? null) : null;
     }
 
     /** Current missing domains that still matter: assigned to Gateway SRS and not closed in WHMCS. Oldest first. */

@@ -1,5 +1,29 @@
 # Changelog
 
+## 5.3.2 — 2026-12-08
+
+> [!WARNING]
+> **Test this release in your OTE environment before installing it on a live WHMCS.** Install it on a WHMCS that uses the Gateway SRS OTE account, open a domain's page in the admin area, let the cron run, and check that registrar actions work. Then upgrade production.
+
+5.3.2 fixes two cases where the module reported domains wrongly: expired domains shown as missing at the registry, and the account's own domains shown as managed by another registrar after the portal changes its EPP username.
+
+**How to upgrade**
+
+| Installed version | Upgrade to 5.3.2 |
+| --- | --- |
+| 5.3.1, 5.3.0, 5.2.x, 5.1.x, 5.0.x or 4.2.x | **Addons → Gateway SRS Manager → Check now → Install latest stable release.** Only the registrar folder changes; Gateway SRS Manager stays at 1.1.0. |
+| 4.1.x | Install the full ZIP manually, replacing **both** module folders: 5.3.2 needs Gateway SRS Manager 1.1.0, which the 4.1 updater cannot install. |
+| 4.0.x or older | Install the full ZIP manually; these versions have no updater. |
+
+Upgrading from 4.x? Read the 5.0.0 notes below as well: 5.0 operates in USD only. Upgrading from 5.2.x or older? Read the 5.3.0 notes too.
+
+**Fixes**
+
+- **Expired domains are no longer reported as not found at the registry.** The registry deletes a domain once it has expired, so its HTTP 404 is expected. An Expired domain no longer shows the *not found at the registry* admin banner, the **Registry status** field on its domain page, or the *This domain can't be managed right now* client alert, and it is left out of the daily email. If the domain is renewed or restored, a later 404 is reported again.
+- **Your own domains are no longer reported as *managed by another registrar* after the portal changes your EPP username.** Gateway SRS registers and manages domains as the registrar named in the token (its `epp_id`), but the module compared domains with the EPP username the portal reports for your user now. When the two differed, for example a portal-issued JWT saved before the portal moved its user to another EPP username, **Auth Code**, **Generate new code**, the domain lock check and the lifecycle actions refused the account's own domains. The module now uses the registrar in the token, and the portal's answer only for a token without one.
+
+Compatibility: the automated tests pass on PHP 8.1 to 8.5. Requirements are unchanged from 5.0.0: WHMCS 8.6 or later and PHP 8.1 or later.
+
 ## 5.3.1 — 2026-12-08
 
 > [!WARNING]
