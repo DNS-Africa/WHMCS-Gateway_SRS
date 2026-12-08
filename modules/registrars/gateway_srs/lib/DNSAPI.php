@@ -20,6 +20,9 @@ class DNSAPI
     private bool $quiet = false;
     private $transport;
     private $operationLock;
+    private RuntimeState $state;
+    /** This object logged in to the portal itself rather than reusing a login (validateConnection() needs one). */
+    private bool $loggedIn = false;
     private static array $tokens = [];
     protected $lock_statusses = ['clientTransferProhibited', 'clientUpdateProhibited'];
     protected const TOKEN_REFRESH_MARGIN_SECONDS = 120;
@@ -41,7 +44,7 @@ class DNSAPI
         $this->portal_api_url = $host . '/portal/';
         $this->transport = $transport;
         $this->debug = !empty($params['debug']);
-        $state = new RuntimeState();
+        $this->state = $state = new RuntimeState();
         $this->operationLock = $state->lock('operations', false);
         if (in_array($state->read('update')['phase'] ?? '', ['installing', 'recovering'], true)) {
             throw new RestAPIException('A module update was interrupted. Recover it through Gateway SRS Manager before running registrar operations.');
@@ -82,14 +85,61 @@ class DNSAPI
         return is_int($expiry) && $expiry > 0 ? $expiry : null;
     }
 
-    public function doLogin(): void
+    /**
+     * Sign in, or reuse a login: this process's own, then (username and password) the one every PHP process of this
+     * WHMCS shares through LoginCache. A login whose token is $reject is not reused; that token was just refused.
+     */
+    public function doLogin(string $reject = ''): void
     {
-        $cached = self::$tokens[$this->cacheKey] ?? null;
-        if ($cached && $cached['expires'] - time() > self::TOKEN_REFRESH_MARGIN_SECONDS) {
-            $this->bearer = $cached['bearer'];
-            $this->epp_username = $cached['epp_username'];
+        if ($this->useLogin(self::$tokens[$this->cacheKey] ?? null, $reject)) {
             return;
         }
+        if ($this->authentication !== 'password') {
+            $this->login();
+            return;
+        }
+        $shared = new LoginCache($this->state, json_encode([$this->portal_api_url, $this->username]), $this->cacheKey);
+        if ($this->useLogin($shared->get(), $reject)) {
+            return;
+        }
+        $lock = $shared->lock();
+        try {
+            // Another process may have signed in while this one waited for the lock.
+            if ($this->useLogin($shared->get(), $reject)) {
+                return;
+            }
+            if ($shared->cooldown() > 0) {
+                throw new RestAPIException(self::LOGIN_THROTTLED, 429);
+            }
+            try {
+                $this->login();
+            } catch (RestAPIException $e) {
+                if ($e->getCode() === 429) {
+                    try { $shared->throttle(); } catch (\RuntimeException $ignored) { /* the 429 still reaches the caller */ }
+                }
+                throw $e;
+            }
+            // Sharing is an optimisation: a login that worked is used even if it cannot be saved for other processes.
+            try { $shared->put(self::$tokens[$this->cacheKey]); } catch (\RuntimeException $ignored) {}
+        } finally {
+            LoginCache::unlock($lock);
+        }
+    }
+
+    private function useLogin(?array $login, string $reject): bool
+    {
+        if (!$login || $login['expires'] - time() <= self::TOKEN_REFRESH_MARGIN_SECONDS
+            || ($reject !== '' && hash_equals($reject, $login['bearer']))) {
+            return false;
+        }
+        $this->bearer = $login['bearer'];
+        $this->epp_username = $login['epp_username'];
+        self::$tokens[$this->cacheKey] = $login;
+        return true;
+    }
+
+    private function login(): void
+    {
         $this->authenticating = true;
         try {
             if ($this->authentication === 'password') {
@@ -101,6 +151,7 @@ class DNSAPI
                 if ($this->bearer === '') {
                     throw new RestAPIException('The portal did not return an access token.');
                 }
+                $this->loggedIn = true;
             }
             $identity = $this->getCH($this->portal_api_url . 'auth-epp-username/');
             if (empty($identity['epp_username']) || !is_string($identity['epp_username'])) {
@@ -116,6 +167,10 @@ class DNSAPI
 
     public function validateConnection(): void
     {
+        // Saving the settings and the daily login check must prove the saved password, not a login shared from earlier.
+        if ($this->authentication === 'password' && !$this->loggedIn) {
+            $this->doLogin($this->bearer);
+        }
         // Check the capabilities used by this module without purchases or expensive full-list reads.
         $this->getCH($this->registry_api_url . 'registry/domains/?limit=1');
         $this->getCH($this->portal_api_url . 'billing/pricelist-current/?limit=1');
@@ -157,7 +212,7 @@ class DNSAPI
         }
         if ($status === 401 && !$this->authenticating && !$retried && $this->authentication === 'password') {
             unset(self::$tokens[$this->cacheKey]);
-            $this->doLogin();
+            $this->doLogin($this->bearer);
             return $this->request($method, $url, $data, true);
         }
         if ($output !== null) {
@@ -209,7 +264,16 @@ class DNSAPI
         'Command use error' => 'The registry does not allow this operation in the domain\'s current state.',
         'Unimplemented option' => 'The registry does not support this option for this domain.',
         'Authorization error' => 'This Gateway SRS account is not authorised for this operation.',
+        // EPP 2502, which registry-api answers with HTTP 429.
+        'Session limit exceeded; server closing connection' => 'The registry is busy (session limit reached). Retry in a few minutes.',
+        // portal-api's login rate limit (portal_api/decorators/rate_limiter.py) on POST /portal/auth-jwt/.
+        'Too many login attempts. Please try again later.' => self::LOGIN_THROTTLED,
+        'Login attempts are too frequent.' => self::LOGIN_THROTTLED,
     ];
+
+    public const LOGIN_THROTTLED = 'Gateway SRS refused the portal login: too many logins from this server or for this'
+        . ' username in the last minute (HTTP 429). The module waits a minute before it logs in again, and registrar'
+        . ' actions fail until then. Authentication "Portal-issued JWT" needs no login.';
 
     private const STATUS_MESSAGES = [
         403 => 'This Gateway SRS account is not authorised for this operation.',
@@ -217,7 +281,7 @@ class DNSAPI
         404 => 'Gateway SRS has no such record for this account in the selected environment. Check Account Mode and the registrar assignment in the portal.',
         409 => 'The registry refused the request because of the domain\'s current state (for example a lock, a pending transfer or another registrar).',
         424 => 'Gateway SRS could not charge the account for this operation (billing failure). Check the available credit in Gateway SRS Manager.',
-        429 => 'The registry is busy (session limit reached). Retry in a few minutes.',
+        429 => 'Gateway SRS is limiting requests from this account (HTTP 429). Retry in a few minutes.',
     ];
 
     public static function errorMessage(int $status, array $output): string

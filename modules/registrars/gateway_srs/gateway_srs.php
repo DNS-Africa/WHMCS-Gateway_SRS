@@ -143,6 +143,12 @@
                 'FriendlyName' => 'Critical available credit', 'Type' => 'text', 'Size' => '15', 'Default' => '0',
                 'Description' => 'USD. Send an urgent alert at or below this amount. Must be lower than the low threshold.'
             ],
+            'Lifecycle_Periods' => [
+                'FriendlyName' => 'Sync grace and redemption periods', 'Type' => 'yesno',
+                'Description' => 'Set how long each extension\'s grace and redemption periods last in Domain Pricing to match Gateway SRS, '
+                    . 'for extensions with Auto Registration set to Gateway SRS. Applied when you save and by the daily cron. '
+                    . 'Fees are not changed. Changes are recorded in the Activity Log.'
+            ],
         ];
     }
 
@@ -173,6 +179,7 @@
         } finally { flock($lock, LOCK_UN); fclose($lock); }
         // Report straight away so a new or upgraded installation appears without waiting for the daily cron.
         Module::reportInstallation($params);
+        Module::syncLifecyclePeriods($params);
         return null;
     }
 
@@ -1540,7 +1547,7 @@
             // imports a grace period only with a grace fee, and renewing in the grace period costs the normal renewal.
             $redemption = [];
             foreach ($api->zone_lifecycles(array_keys($grouped)) as $zone => $stages) {
-                $redemption[$zone] = LifecycleView::redemptionDays($stages);
+                $redemption[$zone] = LifecycleView::periods($stages)['redemption'] ?? null;
             }
             $results = new \WHMCS\Results\ResultsList();
             foreach ($grouped as $tld => $prices) {

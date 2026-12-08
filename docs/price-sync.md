@@ -25,7 +25,7 @@ Other points:
 - Every extension is imported with a **one-year** term. Set longer terms yourself under **Domain Pricing** if the registry allows them.
 - The .za second-level domains (`co.za`, `net.za`, `org.za`, `web.za`) are imported without the EPP code requirement, because they don't use EPP codes for transfers.
 - If the price list comes back incomplete, **nothing** is imported, rather than a partial list.
-- The sync doesn't set the **grace period**. WHMCS imports a grace period only with a grace fee, and Gateway SRS charges nothing extra for renewing in the grace period. Set it by hand, as step 2 of [Show clients their domain lifecycle](domain-lifecycle.md) explains. WHMCS starts the redemption period when the grace period ends, so the redemption period matches Gateway SRS only once the grace period is set.
+- The sync doesn't set the **grace period**. WHMCS imports a grace period only with a grace fee, and Gateway SRS charges nothing extra for renewing in the grace period. Turn on **Sync grace and redemption periods** in the registrar settings, or set it by hand, as step 2 of [Show clients their domain lifecycle](domain-lifecycle.md) explains. WHMCS starts the redemption period when the grace period ends, so the redemption period matches Gateway SRS only once the grace period is set.
 - If Gateway SRS can't supply an extension's redemption period, the sync leaves that extension's period as it is and still imports its prices.
 
 ## What you need
@@ -73,6 +73,7 @@ Run the sync again whenever Gateway SRS publishes new prices, for example at a p
 | Gateway SRS returned invalid pricing data. | A price-list row was missing a price or currency. | Contact Gateway SRS support. Nothing was imported. |
 | Gateway SRS returned mixed currencies for one extension. | One extension's prices weren't all in the same currency. | Contact Gateway SRS support. |
 | An authentication or permission error | The portal user or JWT can't read the price list. | Check the credentials under **Domain Registrars → Gateway SRS**, and that the API user has billing and pricing permissions. |
+| *Unable to display TLD cost pricing as currency 'USD' is not defined with an exchange rate* | USD isn't set up as a currency in WHMCS, so the sync can't show or import Gateway SRS prices. | Add USD with a current exchange rate under **Configuration → System Settings → Currencies**, or enter prices by hand. The grace and redemption periods don't need the sync: turn on **Sync grace and redemption periods** in the registrar settings. |
 | An extension you sell is missing | It has no standard registration price on your price list, or it's a premium or special product. | Ask Gateway SRS support whether it's on your price list. |
 
 Turn on **Debug** in the registrar settings and check **Configuration → System Logs → Module Log** for the request history.

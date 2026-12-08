@@ -5,7 +5,7 @@ A domain's page shows where the domain is between registration and deletion. It 
 ## What you need
 
 - A renewal price for the extension in **Configuration → System Settings → Domain Pricing**, in each currency your clients use. Enter it by hand, or import it with [Sync your price list](price-sync.md).
-- For clients to renew after the expiry date: a grace period and a redemption grace period set for the extension in WHMCS (step 2).
+- For clients to renew after the expiry date: a grace period and a redemption grace period set for the extension in WHMCS. The module can set their lengths for you (step 2).
 - A client area theme that prints `$hookOutput` on the domain details page. The stock WHMCS themes do.
 
 ## What clients and administrators see
@@ -40,7 +40,7 @@ The timeline shows the price the client pays in WHMCS, never your Gateway SRS co
 
 Fees are set in your default currency and converted to the client's currency.
 
-Instead of entering prices by hand, you can import them from Gateway SRS with [Sync your price list](price-sync.md). The sync sets the registration, renewal and transfer prices with your markup. If you choose **Sync Redemption/Grace Fee**, it also sets the redemption fee and how long the redemption period lasts. It doesn't set the grace period, because WHMCS imports one only with a grace fee, so do step 2 for the grace period either way.
+Instead of entering prices by hand, you can import them from Gateway SRS with [Sync your price list](price-sync.md). The sync sets the registration, renewal and transfer prices with your markup. If you choose **Sync Redemption/Grace Fee**, it also sets the redemption fee and how long the redemption period lasts. It doesn't set the grace period, because WHMCS imports one only with a grace fee, so use step 2 for the grace period.
 
 ## 2. Match the WHMCS grace and redemption periods to the registry
 
@@ -48,7 +48,20 @@ WHMCS has its own grace period and redemption grace period for each extension. T
 
 ![The Domain lifecycle row on an admin domain page before the periods are set: only the Active stage has a price, and every stage after the expiry date shows Not renewable online.](images/lifecycle-admin-not-renewable.png)
 
-To let clients renew online for as long as the registry allows:
+To let clients renew online for as long as the registry allows, let the module set the periods, or set them by hand.
+
+### Let the module set the periods
+
+1. Go to **Configuration → System Settings → Domain Registrars**, click **Configure** next to Gateway SRS, tick **Sync grace and redemption periods** and click **Save Changes**.
+
+   ![The Sync grace and redemption periods setting, ticked, in the Gateway SRS registrar settings.](images/lifecycle-periods-setting.png)
+
+2. The module sets how long both periods last for every extension whose **Auto Registration** is Gateway SRS, and keeps them in line with the daily cron. The changes are recorded in **Configuration → System Logs → Activity Log**.
+3. Set each period's **Fee** yourself in **Domain Pricing**: `0` for the grace period to charge only the renewal price, and a redemption fee that covers the Gateway SRS redemption price on your price list. WHMCS doesn't offer a period whose fee is switched off (`-1`); the Activity Log entry says when that is the case.
+
+This works with any currency, including when the price list sync can't show Gateway SRS prices because USD isn't set up in WHMCS.
+
+### Set the periods by hand
 
 1. Open a co.za domain's page in the admin area and look at its **Domain lifecycle** row. For each stage after the expiry date, note how long it lasts and what the registry allows. The ⓘ next to the stage name says *It can still be renewed*, *It can be restored* or *It can no longer be renewed*.
 2. Go to **Configuration → System Settings → Domain Pricing** and click the gear icon at the end of the extension's row. **Grace Period** and **Redemption Period** open under it.
@@ -90,7 +103,7 @@ Administrators see the prices but no button. A note under their timeline says th
 | What you see | What to do |
 | --- | --- |
 | No timeline on the client's domain page | Check that the theme's `clientareadomaindetails.tpl` prints `{$hookOutput}`. If the admin domain tab shows no **Domain lifecycle** row either, turn on **Debug**, reload the page, and send Gateway SRS support the domain name and the new entries in **Configuration → System Logs → Module Log**. |
-| **Not renewable online** right after the expiry date | Set the extension's grace and redemption periods in WHMCS (step 2). |
+| **Not renewable online** right after the expiry date | Turn on **Sync grace and redemption periods**, or set the extension's grace and redemption periods by hand (step 2). If they are set, check that neither fee is `-1`. |
 | *The system could not process your submission because PHP's max_input_vars setting is too low* when you save **Domain Pricing** | You sell more extensions than PHP accepts in one form. Ask your host to raise PHP's `max_input_vars` (for example to 5000), then save again. |
 | Stages show *Renew at the standard price* instead of an amount | The domain is premium, or the extension has no renewal price in the client's currency. Add the price in **Domain Pricing**. |
 | The timeline's price differs from the renewal invoice | Auto-renew invoices use the domain's recurring amount. Update it on the client's **Domains** tab if it should follow your current price list. |

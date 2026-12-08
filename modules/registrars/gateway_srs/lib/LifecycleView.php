@@ -289,28 +289,30 @@ final class LifecycleView
     }
 
     /**
-     * The WHMCS redemption grace period, in whole days, that matches a zone's expiry stages (for the price list
-     * sync): the restore stages that follow the renewable ones. WHMCS starts it when its grace period ends, so it
-     * matches the registry once the grace period covers the renewable stages less one day (WHMCS counts the expiry
-     * date itself as a registered day). It ends at a stage that can't be renewed or restored, or at a renewal after a
-     * restore, so WHMCS never offers a restore after the registry has deleted the domain. Null when a stage's length
-     * can't be read.
+     * The WHMCS grace and redemption grace periods, in whole days, that match a zone's expiry stages. WHMCS counts
+     * whole days after the expiry date, itself a registered day; the registry counts from the moment of expiry. So
+     * the grace period is the renewable stages less one day, and the redemption grace period (which WHMCS starts
+     * when the grace period ends) the restore stages after them. They end at a stage that can't be renewed or
+     * restored, or at a renewal after a restore, so WHMCS never offers a plain renewal when the registry would
+     * charge a restore, or a restore after the registry has deleted the domain. Null when a stage's length can't
+     * be read.
      *
      * @param array $stages a zone lifecycle's expirationLifecycle (timeTillNext in days, actionIfRenew)
+     * @return array{grace: int, redemption: int}|null
      */
-    public static function redemptionDays(array $stages): ?int
+    public static function periods(array $stages): ?array
     {
         if (!$stages) { return null; }
-        $days = 0.0;
-        $restoring = false;
+        $days = ['renew' => 0.0, 'restore' => 0.0];
+        $phase = 'renew';
         foreach ($stages as $stage) {
             $action = is_array($stage) ? self::action(self::actions($stage['actionIfRenew'] ?? null)) : null;
-            if ($action === 'restore') { $restoring = true; }
-            elseif ($action !== 'renew' || $restoring) { break; }
+            if ($action === 'restore') { $phase = 'restore'; }
+            elseif ($action !== 'renew' || $phase === 'restore') { break; }
             if (!preg_match('/^\s*(\d+(?:\.\d+)?)\s*(?:days?)?\s*$/i', (string) ($stage['timeTillNext'] ?? ''), $m)) { return null; }
-            if ($restoring) { $days += (float) $m[1]; }
+            $days[$phase] += (float) $m[1];
         }
-        return (int) floor($days);
+        return ['grace' => max(0, (int) floor($days['renew']) - 1), 'redemption' => (int) floor($days['restore'])];
     }
 
     /**

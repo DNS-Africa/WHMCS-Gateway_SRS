@@ -34,6 +34,13 @@ add_hook('DailyCronJob', 1, static function () {
         SafeLog::write('Renewal watch digest failed', ['event' => 'renewal_watch_error']);
     }
     try {
+        // Grace and redemption period lengths from the registry, when that setting is on; best-effort.
+        $settings = Module::settings();
+        if ($settings) { Module::syncLifecyclePeriods($settings); }
+    } catch (\Throwable $e) {
+        // Module::settings() failing is already visible through the other cron tasks above.
+    }
+    try {
         // Silent: at most once a day unless a reported version changes; failures are logged only with Debug on.
         $settings = Module::settings();
         if ($settings) { Module::reportInstallation($settings); }

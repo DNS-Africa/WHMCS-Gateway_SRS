@@ -91,6 +91,8 @@ A registration, renewal or transfer that fails shows the reason on the domain pa
 | "Cannot connect to Gateway SRS: … (cURL error *N*). Nothing was sent to the registry, so it is safe to retry once the connection works." | The connection was never set up (DNS, refused, TLS or connect timeout). Fix the connection and run the command again. |
 | "Cannot connect to Gateway SRS: … The registry may still have processed the request: check the domain before retrying." | The request was sent but no answer came back. Click **Sync** on the domain, or look it up in the Gateway SRS portal, before you try again. |
 | "Gateway SRS answered the renewal without the registry's confirmation (HTTP 200), so it is not recorded as done. …" | The reply wasn't the registry's confirmation, for example an empty page from a proxy between WHMCS and the API. The same message exists for transfers and registrations. Check the domain in the portal before you try again. |
+| "Gateway SRS refused the portal login: too many logins from this server or for this username in the last minute (HTTP 429). …" | Gateway SRS allows only a few portal logins a minute for each server and each username. Nothing was sent to the registry. The module waits a minute before it logs in again and then reuses that login in every WHMCS process until the token is close to expiry, so this clears by itself. If it keeps coming back, check whether another system logs in with the same portal username, or switch the registrar settings to a portal-issued JWT, which needs no login. |
+| "The registry is busy (session limit reached). Retry in a few minutes." | The registry has no free session for the command right now. Run the command again in a few minutes. |
 
 ## Where failures are recorded
 

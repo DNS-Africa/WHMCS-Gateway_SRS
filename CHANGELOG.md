@@ -1,5 +1,43 @@
 # Changelog
 
+## 5.3.1 — 2026-12-08
+
+> [!WARNING]
+> **Test this release in your OTE environment before installing it on a live WHMCS.** Install it on a WHMCS that uses the Gateway SRS OTE account, open a domain's page in the admin area, let the cron run, and check that registrar actions work. Then upgrade production.
+
+5.3.1 stops username and password installations from being locked out by Gateway SRS's login rate limit, names that error correctly, and adds a setting that syncs grace and redemption periods from the registry.
+
+**How to upgrade**
+
+| Installed version | Upgrade to 5.3.1 |
+| --- | --- |
+| 5.3.0, 5.2.x, 5.1.x, 5.0.x or 4.2.x | **Addons → Gateway SRS Manager → Check now → Install latest stable release.** Only the registrar folder changes; Gateway SRS Manager stays at 1.1.0. |
+| 4.1.x | Install the full ZIP manually, replacing **both** module folders: 5.3.1 needs Gateway SRS Manager 1.1.0, which the 4.1 updater cannot install. |
+| 4.0.x or older | Install the full ZIP manually; these versions have no updater. |
+
+Upgrading from 4.x? Read the 5.0.0 notes below as well: 5.0 operates in USD only. Upgrading from 5.2.x or older? Read the 5.3.0 notes too.
+
+If you use **Portal username and password** authentication and 5.3.0 shows *The registry is busy (session limit reached)* on every registrar action, upgrade to 5.3.1. Nothing needs to be set: the errors stop within a minute of the upgrade.
+
+**One portal login for all of WHMCS**
+
+- With **Portal username and password** authentication, every WHMCS page, AJAX request and cron task used to log in to the portal again. Gateway SRS allows only a few logins a minute for each server and each username, so a busy WHMCS or a cron run went over the limit, and every registrar action failed until the logins stopped.
+- The module now logs in once and shares that login with every WHMCS process on the server until the token is two minutes from expiry. Processes that start while another one is logging in wait for it instead of logging in too. The token is kept in the module's private state directory, encrypted with your WHMCS encryption key, and is only reused with the same environment, username and password.
+- If Gateway SRS still refuses a login as too frequent, no process tries to log in again for one minute.
+- Saving the registrar settings and the daily login check still log in with the saved password, so a changed portal password is still reported.
+- Portal-issued JWT installations are unchanged: they never log in.
+
+**Error messages**
+
+- A refused login now reads *Gateway SRS refused the portal login: too many logins from this server or for this username in the last minute (HTTP 429)*. It used to read *The registry is busy (session limit reached)*, which pointed at the registry.
+- *The registry is busy (session limit reached)* is now shown only for the registry's own session limit (EPP 2502). Any other HTTP 429 says Gateway SRS is limiting requests from the account.
+
+**Sync grace and redemption periods**
+
+- A new registrar setting, **Sync grace and redemption periods**, sets how long each extension's grace and redemption periods last in **Domain Pricing** to match Gateway SRS, for the extensions whose **Auto Registration** is Gateway SRS. It applies when you save the registrar settings and with the daily cron, and records the changes in the **Activity Log**, one line for each kind of change. Unlike **Utilities → Registrar TLD Sync**, it needs no USD currency in WHMCS and it sets the grace period as well. Fees are not changed: set a grace fee (`0` for none) and a redemption fee in **Domain Pricing**, because WHMCS doesn't offer a period whose fee is switched off. The setting is off by default.
+
+Compatibility: the automated tests pass on PHP 8.1 to 8.5. Requirements are unchanged from 5.0.0: WHMCS 8.6 or later and PHP 8.1 or later.
+
 ## 5.3.0 — 2026-12-08
 
 > [!WARNING]

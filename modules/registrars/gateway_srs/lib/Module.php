@@ -154,6 +154,19 @@ final class Module
         return ($e instanceof RestAPIException && $e->transportCause() !== null ? 'cURL error: ' : '') . $e->getMessage();
     }
 
+    /**
+     * The "Sync grace and redemption periods" setting, run when the settings are saved and by the daily cron.
+     * Best-effort: a failure leaves the periods as they are and is logged only with Debug on.
+     */
+    public static function syncLifecyclePeriods(array $settings): void
+    {
+        if (empty($settings['Lifecycle_Periods'])) { return; }
+        try { LifecyclePeriods::sync(static fn () => self::api($settings)); }
+        catch (\Throwable $e) {
+            if (!empty($settings['debug'])) { SafeLog::write('Grace and redemption period sync failed', ['event' => 'lifecycle_periods_error']); }
+        }
+    }
+
     /** WHMCS Activity Log (Configuration > System Logs). Unlike the Module Log it is always on. Never pass secrets. */
     public static function activity(string $line): void
     {
