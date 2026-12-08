@@ -22,6 +22,7 @@ The view has three parts:
    - whether the domain is in the zone
    - whether the domain can be renewed or must be restored
    - what the client pays
+   - on the admin page only, what Gateway SRS charges you (see [What administrators see](#what-administrators-see))
 
 The stages and dates come from Gateway SRS, so they match what happens to the domain at the registry.
 
@@ -89,7 +90,16 @@ While WHMCS still offers the renewal, the client sees a button with the price:
 
 The button opens the WHMCS domain renewal page, where the client pays the same amount.
 
-Administrators see the prices but no button. A note under their timeline says the prices are what the client pays in WHMCS, and in which currency.
+## What administrators see
+
+Administrators see the client's prices but no button. A note under their timeline says the prices are what the client pays in WHMCS, and in which currency.
+
+Under each price, a **Gateway SRS cost** line shows what Gateway SRS charges you, from your current Gateway SRS price list:
+
+- While the domain can be renewed, it shows the extension's renewal price. If the WHMCS price is for more than one year, it shows the cost for the same number of years.
+- During the redemption period, it shows the extension's redemption price.
+
+A second note under the timeline gives the currency of your price list. The module reads the price list at most once an hour for each extension. If the price list can't be read, the timeline shows without the cost lines. Premium domains have no cost line, because their price is quoted for each domain and isn't on the price list. Clients never see your costs.
 
 ## Good to know
 
@@ -106,4 +116,5 @@ Administrators see the prices but no button. A note under their timeline says th
 | **Not renewable online** right after the expiry date | Turn on **Sync grace and redemption periods**, or set the extension's grace and redemption periods by hand (step 2). If they are set, check that neither fee is `-1`. |
 | *The system could not process your submission because PHP's max_input_vars setting is too low* when you save **Domain Pricing** | You sell more extensions than PHP accepts in one form. Ask your host to raise PHP's `max_input_vars` (for example to 5000), then save again. |
 | Stages show *Renew at the standard price* instead of an amount | The domain is premium, or the extension has no renewal price in the client's currency. Add the price in **Domain Pricing**. |
+| No **Gateway SRS cost** line on the admin page | The domain is premium, or your price list has no renewal or redemption price for the extension, or the API user can't read the price list. Check the extension's prices in the Gateway SRS portal, and that the API user has billing and pricing permissions. |
 | The timeline's price differs from the renewal invoice | Auto-renew invoices use the domain's recurring amount. Update it on the client's **Domains** tab if it should follow your current price list. |

@@ -593,7 +593,7 @@
             $api = Module::api($params);
             // One call: the domain view already nests each full contact (address, email, phone, fax), identical to
             // registry/contacts/<id>/. Previously this page made an unused list call plus one call per contact role.
-            $domain_view = $api->view_domain($domain);
+            $domain_view = $api->managed_domain($domain);
             $fetched = [];
             $contacts = [];
             foreach ($domain_view['contacts'] ?? [] as $contact) {
@@ -858,7 +858,7 @@
             $api = Module::api($params);
             // The domain view returns the current auth code in ~0.2 s. The live registry info query returned the
             // same code but took ~5.3 s on OTE, so it is only a fallback when no stored code is available.
-            $view = $api->view_domain($domain);
+            $view = $api->managed_domain($domain);
             if (isset($view['rar']) && $view['rar'] !== $api->registrarId()) {
                 return ['error' => 'This domain is managed by another registrar.'];
             }
@@ -899,7 +899,7 @@
                 throw new \RuntimeException('A new EPP code can only be requested from the Auth Code page.');
             }
             $api = Module::api($params);
-            $view = $api->view_domain($domain);
+            $view = $api->managed_domain($domain);
             if (isset($view['rar']) && $view['rar'] !== $api->registrarId()) {
                 throw new \RuntimeException('This domain is managed by another registrar.');
             }
@@ -976,7 +976,7 @@
 
             // Grab Domain Info
             $domain_list = $api->list_domains($domain);
-            $domain_view = $api->view_domain($domain);
+            $domain_view = $api->managed_domain($domain);
 
             // Prepare Hosts
             $hosts = $domain_view['hosts'];
@@ -1040,7 +1040,7 @@
 
             // Grab Domain Info
             $domain_list = $api->list_domains($domain);
-            $domain_view = $api->view_domain($domain);
+            $domain_view = $api->managed_domain($domain);
 
             // Prepare Hosts
             $hosts = $domain_view['hosts'];
@@ -1103,7 +1103,7 @@
 
             // Grab Domain Info
             $domain_list = $api->list_domains($domain);
-            $domain_view = $api->view_domain($domain);
+            $domain_view = $api->managed_domain($domain);
 
             // Prepare Hosts
             $hosts = $domain_view['hosts'];
@@ -1171,7 +1171,7 @@
 
             // Grab Domain Info
             $domain_list = $api->list_domains($domain);
-            $domain_view = $api->view_domain($domain);
+            $domain_view = $api->managed_domain($domain);
 
             // Update Domain
             $update_array = [
@@ -1213,7 +1213,7 @@
 
             // Grab Domain Info
             $domain_list = $api->list_domains($domain);
-            $domain_view = $api->view_domain($domain);
+            $domain_view = $api->managed_domain($domain);
 
             // Update Domain
             $update_array = [
@@ -1633,9 +1633,11 @@
         try {
             $name = $params['sld'] . '.' . ltrim($params['tld'], '.');
             try {
-                $info = Module::api($params)->view_domain($name);
+                $info = Module::api($params)->managed_domain($name);
             } catch (RestAPIException $e) {
-                if ($e->getCode() === 404) { Module::registryMissing($params, $name); }
+                // A domain with another registrar was transferred away, not lost: like Sync, it is no registry incident.
+                if ($e->isHeldElsewhere()) { Module::registryFound($params, $name); }
+                elseif ($e->getCode() === 404) { Module::registryMissing($params, $name); }
                 throw $e;
             }
             Module::registryFound($params, $name);

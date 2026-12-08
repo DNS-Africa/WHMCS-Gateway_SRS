@@ -1,5 +1,32 @@
 # Changelog
 
+## 5.3.3 — 2026-12-08
+
+> [!WARNING]
+> **Test this release in your OTE environment before installing it on a live WHMCS.** Install it on a WHMCS that uses the Gateway SRS OTE account, open a domain's page in the admin area, let the cron run, and check that registrar actions work. Then upgrade production.
+
+5.3.3 shows your Gateway SRS cost on the admin domain lifecycle, and tells you when a domain has been transferred to another registrar instead of reporting it as missing and pointing at your Account Mode.
+
+**How to upgrade**
+
+| Installed version | Upgrade to 5.3.3 |
+| --- | --- |
+| 5.3.2, 5.3.1, 5.3.0, 5.2.x, 5.1.x, 5.0.x or 4.2.x | **Addons → Gateway SRS Manager → Check now → Install latest stable release.** Only the registrar folder changes; Gateway SRS Manager stays at 1.1.0. |
+| 4.1.x | Install the full ZIP manually, replacing **both** module folders: 5.3.3 needs Gateway SRS Manager 1.1.0, which the 4.1 updater cannot install. |
+| 4.0.x or older | Install the full ZIP manually; these versions have no updater. |
+
+Upgrading from 4.x? Read the 5.0.0 notes below as well: 5.0 operates in USD only. Upgrading from 5.2.x or older? Read the 5.3.0 notes too.
+
+**Gateway SRS cost on the domain lifecycle**
+
+- The **Domain lifecycle** row on the client's **Domains** tab now shows a **Gateway SRS cost** line under each stage's price: the extension's renewal price from your current Gateway SRS price list while the domain can be renewed (for as many years as the WHMCS price), and its redemption price during redemption. A note under the timeline gives the price list's currency. The price list is read at most once an hour for each extension; if it can't be read, for example because your API user isn't allowed to read the price list, the timeline shows without the cost lines. Premium domains have no cost line, because their price is quoted for each domain. Clients never see your costs.
+
+**Fixes**
+
+- **A domain that was transferred to another registrar now says so.** Its domain page, **Contacts**, **Auth Code**, nameserver and auto-renew actions used to show *No domain record is available to this Gateway SRS account in the production environment (HTTP 404). Check Account Mode and the domain's registrar assignment in the portal.*, which points at a settings problem that isn't there. When Gateway SRS has no record of the domain for your account, the module now asks the registry which registrar sponsors it. If the registry names another registrar, the error reads *The registry shows example.co.za with another registrar, so this Gateway SRS account can no longer manage it. If it was transferred away, set its status to Transferred Away in WHMCS, or let the domain sync set it.* Such a domain is no longer recorded as *Not found at the registry*, so it gets no admin banner, **Registry status** field, client alert or daily email, as Sync already did. When the registry names no other registrar, or can't be asked, the old message stays. Only these pages and actions make the extra lookup, and only after a 404. The cron's checks are unchanged.
+
+Compatibility: the automated tests pass on PHP 8.1 to 8.5. Requirements are unchanged from 5.0.0: WHMCS 8.6 or later and PHP 8.1 or later.
+
 ## 5.3.2 — 2026-12-08
 
 > [!WARNING]

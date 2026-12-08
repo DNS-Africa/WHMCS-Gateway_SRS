@@ -26,6 +26,8 @@ class DNSAPI
     private static array $tokens = [];
     protected $lock_statusses = ['clientTransferProhibited', 'clientUpdateProhibited'];
     protected const TOKEN_REFRESH_MARGIN_SECONDS = 120;
+    /** How long the admin domain page reuses an extension's costs from the price list (tld_costs). */
+    public const COST_CACHE_SECONDS = 3600;
     public const HOSTS = ['live' => 'https://api.gatewaysrs.com', 'ote' => 'https://api-ote.gatewaysrs.com', 'dev' => 'https://api-dev.gatewaysrs.com'];
 
     // The optional transport is a dependency-injection seam for offline API contract tests.
@@ -787,6 +789,42 @@ class DNSAPI
             }
         }
 
+        /**
+         * view_domain() for a page or action an administrator or client asked for. When this account cannot see the
+         * domain (HTTP 404), the registry is asked who sponsors it: if it names another registrar, the error says the
+         * domain is with another registrar (RestAPIException::isHeldElsewhere()) instead of pointing at Account Mode.
+         * Cron and other callers that treat a 404 as data keep using view_domain(), which never makes the extra lookup.
+         */
+        public function managed_domain(string $domain_name): array
+        {
+            try {
+                return $this->view_domain($domain_name);
+            } catch (RestAPIException $e) {
+                if ($e->getCode() !== 404 || !$this->sponsored_elsewhere($domain_name)) { throw $e; }
+                throw RestAPIException::heldElsewhere($domain_name, $e);
+            }
+        }
+
+        /**
+         * True only when the registry names a registrar other than this account as the domain's sponsor. Quiet and
+         * best-effort: a failed lookup, information about another name or no sponsoring registrar all answer false,
+         * so the caller reports its 404 as before. Absence of this account is never taken as proof of a transfer.
+         */
+        public function sponsored_elsewhere(string $domain_name): bool
+        {
+            $this->quiet = true;
+            try {
+                $info = $this->registry_domain_info($domain_name);
+            } catch (\Throwable $e) {
+                return false;
+            } finally {
+                $this->quiet = false;
+            }
+            if (isset($info['name']) && $info['name'] !== $domain_name) { return false; }
+            $rar = $info['rar'] ?? null;
+            return is_string($rar) && $rar !== '' && $rar !== $this->registrarId();
+        }
+
         /*
          * Updates Existing Domain
          */
@@ -1095,6 +1133,54 @@ class DNSAPI
                 throw new RestAPIException('Gateway SRS returned an incomplete price list. No prices were imported.');
             }
             return $result['results'];
+        }
+
+        /**
+         * This account's standard cost of one extension, from its current price list, for the admin domain page:
+         * ['currency' => 'USD', 'renew' => 4.95, 'redeem' => 25.0], without an action the list doesn't price. Kept
+         * for COST_CACHE_SECONDS in the private state directory, per API and account, so the page doesn't fetch it
+         * on every view; a lookup that fails isn't kept. Quiet and best-effort: [] when the list can't be read.
+         */
+        public function tld_costs(string $tld): array
+        {
+            $tld = strtolower(trim($tld, ". \t\n\r"));
+            if ($tld === '') { return []; }
+            $name = 'tld-costs-' . substr(hash('sha256', $this->cacheKey), 0, 32);
+            $now = time();
+            try { $cache = $this->state->read($name); } catch (\Throwable $e) { $cache = []; }
+            $fresh = static fn ($entry) => is_array($entry) && is_int($entry['at'] ?? null) && $entry['at'] <= $now
+                && $now - $entry['at'] < self::COST_CACHE_SECONDS && is_array($entry['costs'] ?? null);
+            if ($fresh($cache[$tld] ?? null)) { return $cache[$tld]['costs']; }
+
+            $this->quiet = true;
+            try {
+                $result = $this->getCH($this->portal_api_url . 'billing/pricelist-current/?tld=' . rawurlencode($tld) . '&fetch_all=true');
+            } catch (\Throwable $e) {
+                return [];
+            } finally {
+                $this->quiet = false;
+            }
+            if (!is_array($result['results'] ?? null) || (isset($result['count']) && (int) $result['count'] !== count($result['results']))) {
+                return [];
+            }
+            $costs = [];
+            foreach ($result['results'] as $row) {
+                // The filter also matches longer extensions (com: community), and variants such as com_closed_redeem
+                // are not the standard price: only the extension's own renew and redeem products count.
+                $action = is_array($row) ? ($row['action'] ?? null) : null;
+                if (!in_array($action, ['renew', 'redeem'], true) || strtolower((string) ($row['tld'] ?? '')) !== $tld
+                    || strtolower((string) ($row['product_code'] ?? '')) !== $tld . '_' . $action
+                    || !is_numeric($row['price'] ?? null) || !is_string($row['currency'] ?? null) || $row['currency'] === '') {
+                    continue;
+                }
+                if (isset($costs['currency']) && $costs['currency'] !== $row['currency']) { return []; }
+                $costs['currency'] = $row['currency'];
+                $costs[$action] = (float) $row['price'];
+            }
+            $cache = array_filter($cache, $fresh);
+            $cache[$tld] = ['at' => $now, 'costs' => $costs];
+            try { $this->state->write($name, $cache); } catch (\Throwable $e) { }
+            return $costs;
         }
 
         public function suspend($domain)

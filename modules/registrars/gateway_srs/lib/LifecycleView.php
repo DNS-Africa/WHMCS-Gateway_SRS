@@ -12,6 +12,10 @@ use WHMCS\Database\Capsule;
  * Where the portal prints the registrar's cost, this view prints what the client pays in WHMCS (RenewalPrices):
  * the renewal price plus any grace or redemption fee, or that WHMCS no longer renews the domain online. Without
  * WHMCS prices (a premium domain, an unpriced extension) it describes the action instead of pricing it.
+ *
+ * The admin page also shows the account's own cost at Gateway SRS under each stage's price, from its current price
+ * list (DNSAPI::tld_costs): the renewal while the domain can be renewed, the redeem price in redemption. A premium
+ * domain has no cost line: its price is quoted per domain, not on the price list.
  */
 final class LifecycleView
 {
@@ -53,9 +57,18 @@ final class LifecycleView
             $settings = Module::settings();
             $name = strtolower(trim((string) $row->domain));
             if (!$settings || $name === '') { return ''; }
-            $response = Module::api($settings)->lifecycle($name);
+            $api = Module::api($settings);
+            $response = $api->lifecycle($name);
             // "failed" is the registry's answer for a zone without a lifecycle configuration.
             if (($response['status'] ?? '') !== 'success' || !is_array($response['result'] ?? null)) { return ''; }
+            $costs = [];
+            if (!$client && empty($row->is_premium)) {
+                try {
+                    $costs = $api->tld_costs(explode('.', $name, 2)[1] ?? '');
+                } catch (\Throwable $e) {
+                    $costs = []; // The timeline without costs.
+                }
+            }
             try {
                 $prices = RenewalPrices::forDomain($row);
             } catch (\Throwable $e) {
@@ -67,7 +80,7 @@ final class LifecycleView
             return self::render($model, ['client' => $client,
                 // WHMCS's own setting, shown on the same page. The module registers domains with registry auto-renew off.
                 'autoRenew' => isset($row->donotrenew) ? !$row->donotrenew : null,
-                'renewUrl' => $client ? self::renewUrl($name) : null]);
+                'renewUrl' => $client ? self::renewUrl($name) : null, 'costs' => $costs]);
         } catch (\Throwable $e) {
             return '';
         }
@@ -220,11 +233,15 @@ final class LifecycleView
             'detail' => $stage['label'] . ' since ' . self::day($stage['start']) . ', ' . $left . '. ' . $fix];
     }
 
-    /** @param array $options client (bool), autoRenew (bool|null, WHMCS's setting), renewUrl (string|null). */
+    /**
+     * @param array $options client (bool), autoRenew (bool|null, WHMCS's setting), renewUrl (string|null), costs (the
+     *     account's costs from DNSAPI::tld_costs; admin page only).
+     */
     public static function render(array $model, array $options = []): string
     {
         $e = [Module::class, 'escape'];
         $client = !empty($options['client']);
+        $costs = !$client && is_array($options['costs'] ?? null) && is_string($options['costs']['currency'] ?? null) ? $options['costs'] : [];
         $summary = self::summary($model, $client);
         $html = '<section class="gateway-srs-lifecycle" aria-label="Domain lifecycle">' . self::STYLE
             . ($client ? '<h4 class="gsl-title">Domain lifecycle</h4>' : '');
@@ -269,7 +286,7 @@ final class LifecycleView
                 . '<p class="gsl-when"' . $starts . '>' . self::duration($stage['days']) . ' · from ' . self::day($stage['start']) . '</p>'
                 . ($current && !$stage['registered'] ? '<p class="gsl-left" data-gsl="days-left">' . self::plural($model['daysLeft'], 'day') . ' left</p>' : '')
                 . '<p class="gsl-zone">' . self::zoneIcon($stage['inZone']) . '<span>' . self::zoneLabel($stage['inZone']) . '</span></p>'
-                . ($stage['past'] ? '' : self::cost($stage, $prices))
+                . ($stage['past'] ? '' : self::cost($stage, $prices) . self::ourCost($stage, $costs, $prices))
                 . '</div></li>';
         }
         return $html . '<li class="gsl-end' . ($model['deleted'] ? ' gsl-out gsl-current' : '') . '" data-gsl="deletion"'
@@ -277,6 +294,8 @@ final class LifecycleView
             . self::name(self::RELEASED, 'The domain is deleted and the name is open for anyone to register.') . '<p class="gsl-when">' . self::day($model['delete']) . '</p></div></li></ol></div>'
             . ($prices && !$client && !$model['deleted'] ? '<p class="gsl-note" data-gsl="price-note">Prices are what the client pays in WHMCS'
                 . ($prices->currencyCode() !== '' ? ', in ' . $e($prices->currencyCode()) : '') . '.</p>' : '')
+            . ($costs && !$model['deleted'] ? '<p class="gsl-note" data-gsl="cost-note">Gateway SRS costs are the renewal and redemption'
+                . ' prices on your current Gateway SRS price list, in ' . $e($costs['currency']) . '.</p>' : '')
             . '</section>';
     }
 
@@ -356,6 +375,20 @@ final class LifecycleView
                 . ($fees !== '' ? '<span class="gsl-fee">' . Module::escape($fees) . '</span>' : '');
         }
         return '<p class="gsl-cost" data-gsl="cost">' . $html . '</p>';
+    }
+
+    /**
+     * The account's cost at Gateway SRS for a stage (admin page): the renewal, for as many years as the WHMCS price
+     * covers, or in redemption the redeem price. '' when the price list doesn't price the stage's action.
+     */
+    private static function ourCost(array $stage, array $costs, ?RenewalPrices $prices): string
+    {
+        $action = self::action($stage['actions']);
+        $amount = $costs ? ['renew' => $costs['renew'] ?? null, 'restore' => $costs['redeem'] ?? null][(string) $action] ?? null : null;
+        if ($amount === null) { return ''; }
+        $years = $action === 'renew' && $prices && $prices->years > 1 ? $prices->years : 1;
+        return '<p class="gsl-our-cost" data-gsl="our-cost">' . Module::escape('Gateway SRS cost: '
+            . number_format($amount * $years, 2, '.', ',') . ' ' . $costs['currency'] . ($years > 1 ? ' for ' . $years . ' years' : '')) . '</p>';
     }
 
     /** A renewal amount, with its period when that is longer than a year. */
@@ -538,6 +571,7 @@ final class LifecycleView
         . '.gateway-srs-lifecycle .gsl-left{font-weight:600}'
         . '.gateway-srs-lifecycle .gsl-price,.gateway-srs-lifecycle .gsl-fee{display:block}'
         . '.gateway-srs-lifecycle .gsl-fee{font-size:.9em}'
+        . '.gateway-srs-lifecycle .gsl-our-cost{margin-top:2px;font-size:.9em;font-style:italic;opacity:.75}'
         . '.gateway-srs-lifecycle .gsl-note{margin-top:12px;font-size:.8em;opacity:.7}'
         . '.gateway-srs-lifecycle .gsl-zone{display:flex;align-items:center;gap:4px}'
         . '.gateway-srs-lifecycle .gsl-zone .gsl-icon{width:1.15em;height:1.15em}'

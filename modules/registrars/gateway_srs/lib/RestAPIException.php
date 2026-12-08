@@ -49,6 +49,28 @@
             return $e;
         }
 
+        /** @var bool this account's view of the domain was not found, and the registry names another sponsoring registrar */
+        private bool $heldElsewhere = false;
+
+        /**
+         * This account's domain view answered 404 and the registry names another registrar as the domain's sponsor:
+         * the domain was transferred away (or moved to another account), not lost. Keeps the 404 as its code.
+         */
+        public static function heldElsewhere(string $domain, ?Throwable $previous = null): self
+        {
+            $e = new self('The registry shows ' . $domain . ' with another registrar, so this Gateway SRS account can no longer'
+                . ' manage it. If it was transferred away, set its status to Transferred Away in WHMCS, or let the domain sync set it.',
+                404, null, $previous);
+            $e->heldElsewhere = true;
+            return $e;
+        }
+
+        /** True when the registry names another registrar as the sponsor of a domain this account cannot see. */
+        public function isHeldElsewhere(): bool
+        {
+            return $this->heldElsewhere;
+        }
+
         /** The API answered 2xx but without the registry's confirmation, so the command may or may not have run. */
         public static function unconfirmed(string $message): self
         {
