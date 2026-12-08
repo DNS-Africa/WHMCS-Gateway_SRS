@@ -3,6 +3,7 @@ if (!defined('WHMCS')) { die('This file cannot be accessed directly'); }
 require_once __DIR__ . '/lib/bootstrap.php';
 
 use WHMCS\Module\Registrar\gateway_srs\DnssecPage;
+use WHMCS\Module\Registrar\gateway_srs\LifecycleView;
 use WHMCS\Module\Registrar\gateway_srs\Module;
 use WHMCS\Module\Registrar\gateway_srs\SafeLog;
 use WHMCS\View\Menu\Item as MenuItem;
@@ -24,6 +25,13 @@ add_hook('DailyCronJob', 1, static function () {
         if ($settings) { Module::notifyRegistryMissing($settings); }
     } catch (\Throwable $e) {
         SafeLog::write('Registry watch digest failed', ['event' => 'registry_watch_error']);
+    }
+    try {
+        // One digest of domains with a paid renewal invoice that the registry still shows as expired or expiring.
+        $settings = Module::settings();
+        if ($settings) { Module::notifyUnrenewed($settings); }
+    } catch (\Throwable $e) {
+        SafeLog::write('Renewal watch digest failed', ['event' => 'renewal_watch_error']);
     }
     try {
         // Silent: at most once a day unless a reported version changes; failures are logged only with Debug on.
@@ -55,6 +63,15 @@ add_hook('ClientAreaPrimarySidebar', 1, static function (MenuItem $sidebar) {
             'uri' => 'clientarea.php?action=productdetails&id=' . $service['id'],
             'badge' => Module::escape($service['status']), 'order' => ($i + 1) * 10]);
     }
+});
+
+// Domain overview: the lifecycle timeline (registration, grace, suspension, redemption, deletion). The stock
+// templates print this hook's output below the registrar's own; unlike registrar functions it also runs for
+// domains WHMCS no longer considers Active, which is when the timeline matters most.
+add_hook('ClientAreaDomainDetailsOutput', 1, static function ($vars) {
+    $domain = $vars['domain'] ?? null;
+    if (!is_object($domain) || ($domain->registrarModuleName ?? $domain->registrar ?? '') !== 'gateway_srs') { return ''; }
+    return LifecycleView::client((int) ($domain->id ?? 0));
 });
 
 // Auth Code page: offer "Generate new code" only for Gateway SRS domains that support EPP codes.

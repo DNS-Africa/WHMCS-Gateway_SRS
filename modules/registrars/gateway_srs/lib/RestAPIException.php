@@ -26,11 +26,41 @@
         /** @var bool the request may have reached the registry but no response arrived (timeout, dropped connection) */
         private bool $noResponse = false;
 
+        /** @var string|null why no HTTP response arrived (see transportCause()); null when the API answered */
+        private ?string $transportCause = null;
+
         public static function noResponse(string $message): self
         {
             $e = new self($message);
             $e->noResponse = true;
             return $e;
+        }
+
+        /**
+         * No HTTP response arrived. $cause is a short category for logs and alerts: dns, refused, tls,
+         * connect_timeout, timeout, dropped or network. $sent is false when the connection was never established,
+         * so the registry cannot have received the request and repeating it is safe.
+         */
+        public static function transport(string $message, string $cause, bool $sent): self
+        {
+            $e = new self($message);
+            $e->noResponse = $sent;
+            $e->transportCause = $cause;
+            return $e;
+        }
+
+        /** The API answered 2xx but without the registry's confirmation, so the command may or may not have run. */
+        public static function unconfirmed(string $message): self
+        {
+            $e = new self($message);
+            $e->noResponse = true;
+            return $e;
+        }
+
+        /** Why the API could not be reached, or null when an HTTP response arrived. */
+        public function transportCause(): ?string
+        {
+            return $this->transportCause;
         }
 
         /**

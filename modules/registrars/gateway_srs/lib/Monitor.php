@@ -51,6 +51,8 @@ final class Monitor
                         $this->state->write('notifications-' . $environment, $sent);
                     }
                 }
+            } else {
+                $this->checkLogin($settings);
             }
             if ($this->balance) {
                 try { $this->balance->run($settings); }
@@ -61,6 +63,49 @@ final class Monitor
             flock($lock, LOCK_UN);
             fclose($lock);
         }
+    }
+
+    /**
+     * Username and password installs: the daily check is the only warning that the saved login stopped working.
+     * Only a refusal (HTTP 401/403) says so; an unreachable or failing API is ApiHealth's subject.
+     */
+    private function checkLogin(array $settings): void
+    {
+        $key = 'login-' . RegistryWatch::environment($settings);
+        $previous = $this->state->read($key);
+        try {
+            ($this->verify)($settings);
+            if ($previous) { $this->state->remove($key); }
+            return;
+        } catch (RestAPIException $e) {
+            if (!in_array($e->getCode(), [401, 403], true)) { return; }
+        } catch (\Throwable $e) {
+            return;
+        }
+        $status = ['kind' => 'login', 'level' => 'rejected', 'expiry' => null,
+            'message' => 'Gateway SRS refused the saved portal username and password, or the account lacks API access.'
+                . ' Registrar automation cannot sign in, so registrations, renewals and transfers are not being sent.',
+            'since' => (int) ($previous['since'] ?? time()), 'checked_at' => time(), 'notified_at' => (int) ($previous['notified_at'] ?? 0)];
+        if (!$status['notified_at'] && ($this->notify)($status, RegistryWatch::environment($settings))) {
+            $status['notified_at'] = time();
+        }
+        $this->state->write($key, $status);
+    }
+
+    /** The settings were just validated against the API, so a rejected-login warning from an earlier check is over. */
+    public function loginAccepted(array $settings): void
+    {
+        $key = 'login-' . RegistryWatch::environment($settings);
+        if ($this->state->read($key)) { $this->state->remove($key); }
+    }
+
+    /** The rejected-login status recorded by the daily check, or null (JWT installs, or the login works). */
+    public function loginStatus(array $settings): ?array
+    {
+        if (($settings['Authentication'] ?? 'password') === 'jwt') {
+            return null;
+        }
+        return $this->state->read('login-' . RegistryWatch::environment($settings)) ?: null;
     }
 
     public function checkRelease(bool $force = false): array

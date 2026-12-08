@@ -23,6 +23,7 @@ class DNSAPI
     private static array $tokens = [];
     protected $lock_statusses = ['clientTransferProhibited', 'clientUpdateProhibited'];
     protected const TOKEN_REFRESH_MARGIN_SECONDS = 120;
+    public const HOSTS = ['live' => 'https://api.gatewaysrs.com', 'ote' => 'https://api-ote.gatewaysrs.com', 'dev' => 'https://api-dev.gatewaysrs.com'];
 
     // The optional transport is a dependency-injection seam for offline API contract tests.
     public function __construct(array $params, ?callable $transport = null)
@@ -35,7 +36,7 @@ class DNSAPI
             || !in_array($this->authentication, ['password', 'jwt'], true)) {
             throw new RestAPIException('Choose a valid account mode and authentication method.');
         }
-        $host = ['live' => 'https://api.gatewaysrs.com', 'ote' => 'https://api-ote.gatewaysrs.com', 'dev' => 'https://api-dev.gatewaysrs.com'][$this->mode];
+        $host = self::HOSTS[$this->mode];
         $this->registry_api_url = $host . '/api/';
         $this->portal_api_url = $host . '/portal/';
         $this->transport = $transport;
@@ -131,10 +132,20 @@ class DNSAPI
         if (strpos($url, $this->registry_api_url) !== 0 && strpos($url, $this->portal_api_url) !== 0) {
             throw new RestAPIException('Refusing an API request outside the selected Gateway SRS environment.');
         }
-        $response = $this->send($method, $url, $data);
+        try {
+            $response = $this->send($method, $url, $data);
+        } catch (RestAPIException $e) {
+            if ($e->transportCause() !== null && !$this->quiet) { Module::apiFailure($this->mode, $e->transportCause()); }
+            throw $e;
+        }
         $status = (int) $response['status'];
         $body = $response['body'];
         $output = null;
+        if (!$this->quiet) {
+            // A gateway error means the API itself is not answering; any other status proves it is reachable.
+            if (in_array($status, [502, 503, 504], true)) { Module::apiFailure($this->mode, 'http_' . $status); }
+            else { Module::apiReachable($this->mode); }
+        }
         if ($status < 200 || $status >= 300) {
             $output = is_array($body) ? $body : json_decode((string) $body, true);
             $output = is_array($output) ? $output : [];
@@ -292,25 +303,132 @@ class DNSAPI
         }
         $ch = curl_init($url);
         try {
-            curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2, CURLOPT_FOLLOWLOCATION => false,
-                CURLOPT_CONNECTTIMEOUT => $this->quiet ? 5 : 20, CURLOPT_TIMEOUT => $this->quiet ? 10 : 60,
-                CURLOPT_USERAGENT => self::userAgent(),
-                CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json', 'Authorization: Bearer ' . $this->bearer]]);
+            curl_setopt_array($ch, $this->curlOptions($method));
             if ($data !== null) {
                 curl_setopt($ch, CURLOPT_POSTFIELDS, self::encodeBody($data));
             }
             $body = curl_exec($ch);
             if ($body === false) {
+                $errno = curl_errno($ch);
+                // cURL sets the app-connect time only when the TLS handshake completed; it stays 0 for a DNS failure,
+                // a refused connection, a connect timeout and a failed handshake (the pretransfer time does not).
+                $failure = self::transportFailure($errno, (float) curl_getinfo($ch, CURLINFO_APPCONNECT_TIME) > 0);
                 if ($this->debug || !$this->quiet) {
-                    SafeLog::write('API transport failure', ['event' => 'transport_error']);
+                    SafeLog::write('API transport failure', ['event' => 'transport_error', 'method' => $method,
+                        'cause' => $failure->transportCause(), 'curl' => $errno]);
                 }
-                throw RestAPIException::noResponse('Cannot connect to Gateway SRS. Check connectivity and retry; verify the domain state before repeating a purchase.');
+                throw $failure;
             }
             return ['status' => curl_getinfo($ch, CURLINFO_RESPONSE_CODE), 'body' => $body];
         } finally {
             unset($ch);
         }
+    }
+
+    private function curlOptions(string $method): array
+    {
+        return [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2, CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_CONNECTTIMEOUT => $this->quiet ? 5 : 20, CURLOPT_TIMEOUT => $this->quiet ? 10 : 60,
+            CURLOPT_USERAGENT => self::userAgent(),
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json', 'Authorization: Bearer ' . $this->bearer]];
+    }
+
+    /**
+     * Read-only GETs on the registry API, ten at a time, for lookups that don't depend on each other. Returns the
+     * decoded body for each key; a URL that fails or answers with an error is left out. No new requests start once
+     * the budget (seconds) has passed. With an injected transport (offline tests) they run one after another.
+     */
+    private function getMany(array $urls, float $budget = 20.0): array
+    {
+        $results = [];
+        $deadline = microtime(true) + $budget;
+        foreach (array_chunk(array_filter($urls, fn ($url) => strpos($url, $this->registry_api_url) === 0), 10, true) as $chunk) {
+            if (microtime(true) > $deadline) { break; }
+            if ($this->transport !== null) {
+                foreach ($chunk as $key => $url) {
+                    try { $results[$key] = $this->getCH($url); } catch (RestAPIException $e) { continue; }
+                }
+                continue;
+            }
+            $multi = curl_multi_init();
+            $handles = [];
+            foreach ($chunk as $key => $url) {
+                $handles[$key] = curl_init($url);
+                curl_setopt_array($handles[$key], $this->curlOptions('GET'));
+                curl_multi_add_handle($multi, $handles[$key]);
+            }
+            do {
+                $status = curl_multi_exec($multi, $running);
+                if ($running) { curl_multi_select($multi, 1.0); }
+            } while ($running && $status === CURLM_OK);
+            foreach ($handles as $key => $ch) {
+                $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+                $body = curl_multi_getcontent($ch);
+                $decoded = $code >= 200 && $code < 300 && is_string($body) ? json_decode($body, true) : null;
+                if (is_array($decoded)) { $results[$key] = $decoded; }
+                if ($this->debug) { SafeLog::write('API request', ['method' => 'GET', 'status' => $code]); }
+                curl_multi_remove_handle($multi, $ch);
+            }
+            curl_multi_close($multi);
+        }
+        return $results;
+    }
+
+    private const TRANSPORT_CAUSES = [
+        'dns' => 'DNS could not resolve the API host name',
+        'refused' => 'the connection was refused or the network is unreachable',
+        'tls' => 'the secure (TLS) connection could not be set up; check the server\'s CA certificates and clock',
+        'connect_timeout' => 'the connection attempt timed out',
+        'timeout' => 'no response arrived before the timeout',
+        'dropped' => 'the connection closed before a response arrived',
+        'network' => 'a network error occurred',
+    ];
+
+    /** Operator wording for a cause category, including the gateway statuses the health monitor records. */
+    public static function transportCauseText(string $cause): string
+    {
+        if (preg_match('/^http_(50[234])$/D', $cause, $m)) {
+            return 'the API gateway answered HTTP ' . $m[1];
+        }
+        return self::TRANSPORT_CAUSES[$cause] ?? self::TRANSPORT_CAUSES['network'];
+    }
+
+    /**
+     * Why cURL got no HTTP response, worded for the operator. $connected is true once the TLS connection was
+     * set up: only then can the registry have received the request, so only then is the outcome unknown.
+     * The numbers are libcurl's CURLE_* codes (https://curl.se/libcurl/c/libcurl-errors.html).
+     */
+    public static function transportFailure(int $errno, bool $connected): RestAPIException
+    {
+        if (in_array($errno, [5, 6], true)) { $cause = 'dns'; }
+        elseif ($errno === 7) { $cause = 'refused'; }
+        elseif (in_array($errno, [35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91], true)) { $cause = 'tls'; }
+        elseif ($errno === 28) { $cause = $connected ? 'timeout' : 'connect_timeout'; }
+        elseif (in_array($errno, [18, 52, 55, 56], true)) { $cause = 'dropped'; }
+        else { $cause = 'network'; }
+        $sent = $connected && !in_array($cause, ['dns', 'refused', 'tls', 'connect_timeout'], true);
+        return RestAPIException::transport('Cannot connect to Gateway SRS: ' . self::TRANSPORT_CAUSES[$cause]
+            . ' (cURL error ' . $errno . '). ' . ($sent
+                ? 'The registry may still have processed the request: check the domain before retrying.'
+                : 'Nothing was sent to the registry, so it is safe to retry once the connection works.'), $cause, $sent);
+    }
+
+    /**
+     * registry-api answers a completed renewal or transfer with the EPP result: {"detail", "cltrid", "svtrid"}.
+     * A 2xx reply with neither a detail nor a transaction ID (an empty body, or a page from something between WHMCS
+     * and the API) is not a confirmation, so WHMCS must not record the purchase as done.
+     */
+    private function confirmed(array $result, string $action): array
+    {
+        $detail = $result['detail'] ?? null;
+        if ((is_string($detail) && trim($detail) !== '') || RestAPIException::transactionId($result) !== null) {
+            return $result;
+        }
+        $status = (int) ($result['http_code'] ?? 0);
+        SafeLog::write('API response without confirmation', ['event' => 'unconfirmed_' . $action, 'method' => 'POST', 'status' => $status]);
+        throw RestAPIException::unconfirmed('Gateway SRS answered the ' . $action . ' without the registry\'s confirmation (HTTP '
+            . $status . '), so it is not recorded as done. Check the domain in the Gateway SRS portal before retrying.');
     }
 
     /** Product tokens for Gateway SRS access logs, e.g. "GatewaySRS-WHMCS/5.1.0 WHMCS/8.13.1 PHP/8.3.4". */
@@ -512,7 +630,15 @@ class DNSAPI
         {
             $url = $this->registry_api_url . 'registry/domains/';
             $result = $this->postCH($url, $domain_info);
-            return $result['wid'];
+            if (array_diff_key($result, ['http_code' => true]) === []) {
+                // registry-api returns the created domain. An empty 2xx is no confirmation: the caller then
+                // checks whether the domain is on the account before reporting success.
+                SafeLog::write('API response without confirmation', ['event' => 'unconfirmed_registration', 'method' => 'POST',
+                    'status' => (int) ($result['http_code'] ?? 0)]);
+                throw RestAPIException::unconfirmed('Gateway SRS answered the registration without the registry\'s confirmation (HTTP '
+                    . (int) ($result['http_code'] ?? 0) . '), so it is not recorded as done. Check the domain in the Gateway SRS portal before retrying.');
+            }
+            return $result['wid'] ?? null;
         }
 
         /*
@@ -633,8 +759,7 @@ class DNSAPI
         public function renew_domain($domain): array
         {
             $url = $this->registry_api_url . 'registry/WHMCS/domains/' . rawurlencode($domain['name']) . '/renew/';
-            $result = $this->postCH($url, $domain);
-            return $result;
+            return $this->confirmed($this->postCH($url, $domain), 'renewal');
         }
 
         /*
@@ -644,8 +769,7 @@ class DNSAPI
         public function transfer_domain($domain)
         {
             $url = $this->registry_api_url . 'registry/domains/transfer-request/';
-            $result = $this->postCH($url, $domain);
-            return $result;
+            return $this->confirmed($this->postCH($url, $domain), 'transfer');
         }
 
         /*
@@ -711,6 +835,59 @@ class DNSAPI
         {
             // Collection action works before an incoming domain belongs to this registrar.
             return $this->postCH($this->registry_api_url . 'registry/domains/transfer-query/', ['name' => $name]);
+        }
+
+        /**
+         * Expiration lifecycle of a domain on this account (registry-api DomainViewSet.lifecycle):
+         * {"status": "success", "result": {"expiry", "deleteDate", "currentExpirationStage", "stages": [{"name",
+         * "startDate", "duration", "inZone", "actionIfRenew"}]}}. HTTP 200 with status "failed" means the zone has no
+         * lifecycle configuration. Quiet: the timeline is an optional part of the domain page, so the request gives
+         * up after 10 seconds and a failure is only logged when Debug is on.
+         */
+        public function lifecycle(string $name): array
+        {
+            $this->quiet = true;
+            try {
+                return $this->getCH($this->registry_api_url . 'registry/domains/' . rawurlencode($name) . '/lifecycle/');
+            } finally {
+                $this->quiet = false;
+            }
+        }
+
+        /**
+         * Expiry stages of the given zones ("co.za" => expirationLifecycle), for the price list sync. Zones without a
+         * lifecycle configuration are left out. Quiet and best-effort: a failure leaves zones out rather than stopping
+         * the sync. The lifecycles are fetched ten at a time and no new lookups start after 20 seconds.
+         */
+        public function zone_lifecycles(array $zones): array
+        {
+            $wanted = array_flip(array_map('strtolower', $zones));
+            $ids = [];
+            $found = [];
+            $this->quiet = true;
+            try {
+                $url = $this->registry_api_url . 'registry/zones/?limit=1000';
+                for ($page = 0; $url !== null && $page < 20; $page++) {
+                    $list = $this->getCH($url);
+                    foreach (is_array($list['results'] ?? null) ? $list['results'] : [] as $zone) {
+                        $name = strtolower((string) ($zone['zone'] ?? ''));
+                        if (isset($wanted[$name], $zone['wid'])) { $ids[$name] = (int) $zone['wid']; }
+                    }
+                    // Follow the next page only on the same API, which receives this account's credentials.
+                    $next = $list['next'] ?? null;
+                    $url = is_string($next) && strpos($next, $this->registry_api_url . 'registry/zones/') === 0 ? $next : null;
+                }
+                $urls = array_map(fn ($wid) => $this->registry_api_url . 'registry/zones/' . $wid . '/lifecycle/', $ids);
+                foreach ($this->getMany($urls) as $name => $result) {
+                    $stages = $result['result']['expirationLifecycle'] ?? null;
+                    if (($result['status'] ?? '') === 'success' && is_array($stages)) { $found[$name] = $stages; }
+                }
+            } catch (\Throwable $e) {
+                // The prices are still imported, without redemption periods for the remaining zones.
+            } finally {
+                $this->quiet = false;
+            }
+            return $found;
         }
 
         public function balances(): array

@@ -68,6 +68,15 @@ final class Module
         return new Monitor(new RuntimeState(), new ReleaseClient(), static function (array $settings) {
             self::api($settings)->validateConnection();
         }, static function (array $status, string $environment): bool {
+            if (($status['kind'] ?? '') === 'login') {
+                $body = self::escape($status['message'])
+                    . '<br>Correct the login in Configuration &gt; System Settings &gt; Domain Registrars &gt; Gateway SRS,'
+                    . ' or switch to a portal-issued JWT (required when the account uses two-factor authentication).'
+                    . '<br>After it works again, check the WHMCS Activity Log for failed domain orders and renewals and process them.';
+                $result = localAPI('SendAdminEmail', ['customsubject' => 'URGENT: Gateway SRS login rejected (' . strtoupper($environment) . ')',
+                    'custommessage' => $body, 'type' => 'system']);
+                return ($result['result'] ?? '') === 'success';
+            }
             $urgent = $status['level'] !== 'warning';
             $subject = ($urgent ? 'URGENT: ' : '') . 'Gateway SRS JWT: ' . $status['level'] . ' (' . strtoupper($environment) . ')';
             $body = self::escape($status['message']);
@@ -133,6 +142,176 @@ final class Module
         catch (\Throwable $e) {
             if (!empty($settings['debug'])) { SafeLog::write('Installation report unavailable', ['event' => 'installation_report_error']); }
         }
+    }
+
+    /**
+     * Error text for Sync and TransferSync. WHMCS's domain sync cron treats an error that starts with "cURL" as a
+     * connection failure: it reports it once and skips the registrar's remaining domains in that run instead of
+     * waiting for a timeout on each of them.
+     */
+    public static function syncError(\Throwable $e): string
+    {
+        return ($e instanceof RestAPIException && $e->transportCause() !== null ? 'cURL error: ' : '') . $e->getMessage();
+    }
+
+    /** WHMCS Activity Log (Configuration > System Logs). Unlike the Module Log it is always on. Never pass secrets. */
+    public static function activity(string $line): void
+    {
+        if (function_exists('logActivity')) { logActivity($line); }
+    }
+
+    public static function apiHealth(): ApiHealth
+    {
+        return new ApiHealth(new RuntimeState(), static function (array $incident, string $environment): bool {
+            [$subject, $body] = self::apiHealthEmail($incident, $environment);
+            $result = localAPI('SendAdminEmail', ['customsubject' => $subject, 'custommessage' => $body, 'type' => 'system']);
+            return ($result['result'] ?? '') === 'success';
+        }, [self::class, 'activity']);
+    }
+
+    /** Best-effort: health tracking must never change the result of the API request that reported it. */
+    public static function apiFailure(string $environment, string $cause): void
+    {
+        try { self::apiHealth()->failure($environment, $cause); }
+        catch (\Throwable $e) { SafeLog::write('API health tracking unavailable', ['event' => 'api_health_error']); }
+    }
+
+    public static function apiReachable(string $environment): void
+    {
+        if (ApiHealth::settled($environment)) { return; }
+        try { self::apiHealth()->reachable($environment); }
+        catch (\Throwable $e) { SafeLog::write('API health tracking unavailable', ['event' => 'api_health_error']); }
+    }
+
+    /** @return array{0: string, 1: string} Subject and HTML body of the outage or recovery email. */
+    public static function apiHealthEmail(array $incident, string $environment): array
+    {
+        $label = self::escape(RegistryWatch::label($environment));
+        $since = gmdate('Y-m-d H:i', (int) $incident['since']) . ' UTC';
+        $count = (int) ($incident['failures'] ?? 0);
+        $requests = $count . ' request' . ($count === 1 ? '' : 's');
+        $check = 'Registrations, renewals and transfers attempted in that period did not reach the registry, or their outcome'
+            . ' is unknown. Check the WHMCS Activity Log for failed domain orders and renewals from that period and process them.';
+        if (!empty($incident['recovered_at'])) {
+            return ['Gateway SRS API reachable again (' . strtoupper($environment) . ')',
+                'WHMCS can reach the Gateway SRS API in the ' . $label . ' environment again. It was unreachable from ' . $since
+                . ' to ' . gmdate('Y-m-d H:i', (int) $incident['recovered_at']) . ' UTC; ' . $requests . ' failed.<br><br>' . $check];
+        }
+        return ['URGENT: Gateway SRS API unreachable (' . strtoupper($environment) . ')',
+            'WHMCS has not been able to reach the Gateway SRS API in the ' . $label . ' environment since ' . $since . ': '
+            . self::escape(DNSAPI::transportCauseText((string) ($incident['cause'] ?? ''))) . '. ' . ucfirst($requests) . ' failed.<br><br>'
+            . $check . '<br><br>Check that this server can resolve and reach ' . self::escape(DNSAPI::HOSTS[$environment] ?? DNSAPI::HOSTS['live'])
+            . ' on port 443 (DNS, firewall, CA certificates). You will get one more email when the connection works again.'];
+    }
+
+    public static function apiHealthNotice(array $settings): string
+    {
+        $environment = RegistryWatch::environment($settings);
+        try { $incident = self::apiHealth()->incident($environment); }
+        catch (\Throwable $e) { SafeLog::write('API health tracking unavailable', ['event' => 'api_health_error']); return ''; }
+        if (!ApiHealth::sustained($incident)) { return ''; }
+        return '<div class="alert alert-danger"><strong>Gateway SRS:</strong> WHMCS has not been able to reach the Gateway SRS API in the '
+            . self::escape(RegistryWatch::label($environment)) . ' environment since ' . gmdate('Y-m-d H:i', (int) $incident['since']) . ' UTC: '
+            . self::escape(DNSAPI::transportCauseText((string) ($incident['cause'] ?? ''))) . '. Registrations, renewals and transfers are not'
+            . ' reaching the registry. Check this server\'s DNS, firewall and CA certificates.</div>';
+    }
+
+    public static function renewalWatch(): RenewalWatch
+    {
+        $apis = [];
+        return new RenewalWatch(new RuntimeState(), static function (string $paidSince, string $expiryUpTo, int $limit): array {
+            // tblinvoiceitems.type "Domain" is a renewal; registrations and transfers are "DomainRegister" and "DomainTransfer".
+            $rows = \WHMCS\Database\Capsule::table('tbldomains')
+                ->join('tblinvoiceitems', 'tblinvoiceitems.relid', '=', 'tbldomains.id')
+                ->join('tblinvoices', 'tblinvoices.id', '=', 'tblinvoiceitems.invoiceid')
+                ->where('tblinvoiceitems.type', 'Domain')
+                ->where('tblinvoices.status', 'Paid')
+                ->where('tblinvoices.datepaid', '>=', $paidSince)
+                ->where('tbldomains.registrar', 'gateway_srs')
+                ->whereIn('tbldomains.status', ['Active', 'Grace', 'Redemption', 'Expired'])
+                ->where('tbldomains.expirydate', '>', '1970-01-01')
+                ->where('tbldomains.expirydate', '<=', $expiryUpTo)
+                ->orderBy('tbldomains.expirydate')->orderBy('tbldomains.id')->orderBy('tblinvoices.datepaid', 'desc')
+                ->limit($limit * 4)
+                ->get(['tbldomains.id', 'tbldomains.domain', 'tbldomains.userid', 'tblinvoices.id as invoice_id', 'tblinvoices.datepaid']);
+            $found = [];
+            foreach ($rows as $row) {
+                // One row per domain: its most recently paid renewal invoice.
+                if (isset($found[(int) $row->id]) || count($found) >= $limit) { continue; }
+                $found[(int) $row->id] = ['domain_id' => (int) $row->id, 'domain' => (string) $row->domain, 'userid' => (int) $row->userid,
+                    'invoice_id' => (int) $row->invoice_id, 'paid_at' => (string) $row->datepaid];
+            }
+            return array_values($found);
+        }, static function (array $settings, string $domain) use (&$apis): ?array {
+            $api = $apis[0] ?? ($apis[0] = self::api($settings));
+            try {
+                $info = $api->view_domain($domain);
+            } catch (RestAPIException $e) {
+                if ($e->getCode() === 404) { return null; }
+                throw $e;
+            }
+            return ['expiry' => Lifecycle::expiry($info), 'codes' => Lifecycle::codes($info)];
+        });
+    }
+
+    /** Daily cron: one digest email of paid domains the registry still shows as unrenewed. */
+    public static function notifyUnrenewed(array $settings): int
+    {
+        return self::renewalWatch()->run($settings, static function (array $entries, string $environment, int $total): bool {
+            foreach ($entries as $entry) {
+                self::activity('Gateway SRS: ' . $entry['domain'] . ' has a paid renewal invoice (#' . (int) $entry['invoice_id']
+                    . ') but is not renewed at the registry: registry expiry ' . gmdate('Y-m-d', (int) $entry['registry_expiry']) . '.');
+            }
+            [$subject, $body] = self::renewalDigest($entries, $environment, $total);
+            $result = localAPI('SendAdminEmail', ['customsubject' => $subject, 'custommessage' => $body, 'type' => 'system']);
+            return ($result['result'] ?? '') === 'success';
+        });
+    }
+
+    /** @return array{0: string, 1: string} Subject and HTML body of the paid-but-unrenewed digest. */
+    public static function renewalDigest(array $entries, string $environment, int $total): array
+    {
+        $count = count($entries);
+        $plural = $count !== 1;
+        $subject = 'URGENT: Gateway SRS: ' . $count . ' paid domain' . ($plural ? 's' : '') . ' not renewed at the registry (' . strtoupper($environment) . ')';
+        $body = ($plural ? 'These domains have' : 'This domain has') . ' a paid renewal invoice in WHMCS, but the registry ('
+            . self::escape(RegistryWatch::label($environment)) . ' environment) still shows ' . ($plural ? 'them' : 'it')
+            . ' as expired or about to expire. No renewal has reached the registry.<br><br>'
+            . '<table border="1" cellpadding="4" cellspacing="0"><tr><th>Domain</th><th>WHMCS domain ID</th><th>Client ID</th>'
+            . '<th>Invoice</th><th>Paid</th><th>Registry expiry (UTC)</th><th>State</th></tr>';
+        foreach (array_slice($entries, 0, RenewalWatch::DIGEST_LIMIT) as $entry) {
+            $body .= '<tr><td>' . self::escape($entry['domain']) . '</td><td>' . (int) $entry['domain_id'] . '</td><td>' . (int) $entry['userid']
+                . '</td><td>#' . (int) $entry['invoice_id'] . '</td><td>' . self::escape(substr((string) $entry['paid_at'], 0, 10)) . '</td><td>'
+                . gmdate('Y-m-d', (int) $entry['registry_expiry']) . '</td><td>' . RenewalWatch::due((int) $entry['registry_expiry'])
+                . (!empty($entry['pending_delete']) ? ', pending deletion' : '') . '</td></tr>';
+        }
+        $body .= '</table>';
+        if ($count > RenewalWatch::DIGEST_LIMIT) { $body .= '<br>And ' . ($count - RenewalWatch::DIGEST_LIMIT) . ' more.'; }
+        $earlier = $total - $count;
+        if ($earlier > 0) { $body .= '<br>' . $earlier . ' previously reported domain' . ($earlier === 1 ? ' is' : 's are') . ' still not renewed.'; }
+        $body .= '<br><br>Open each domain in WHMCS and use <strong>Registrar Commands &gt; Renew</strong>, or renew it in the Gateway SRS portal.'
+            . ' A domain left unrenewed after expiry is deleted by the registry and can then be registered by someone else.'
+            . '<br>Likely causes: automatic renewal on payment is switched off; the invoice was paid after the domain expired;'
+            . ' or the renewal failed (see the WHMCS Activity Log).'
+            . '<br>You will not be emailed about these domains again. They stay in the admin-area notice until they are renewed.';
+        return [$subject, $body];
+    }
+
+    public static function renewalNotice(array $settings): string
+    {
+        try { $entries = self::renewalWatch()->entries($settings); }
+        catch (\Throwable $e) { SafeLog::write('Renewal watch unavailable', ['event' => 'renewal_watch_error']); return ''; }
+        if (!$entries) { return ''; }
+        $count = count($entries);
+        $links = [];
+        foreach (array_slice($entries, 0, 5) as $entry) {
+            $links[] = '<a href="clientsdomains.php?userid=' . (int) $entry['userid'] . '&amp;id=' . (int) $entry['domain_id'] . '">'
+                . self::escape($entry['domain']) . '</a> (' . RenewalWatch::due((int) $entry['registry_expiry']) . ')';
+        }
+        return '<div class="alert alert-danger"><strong>Gateway SRS:</strong> ' . $count . ' domain' . ($count === 1 ? ' has' : 's have')
+            . ' a paid renewal invoice but ' . ($count === 1 ? 'is' : 'are') . ' not renewed at the registry: ' . implode(', ', $links)
+            . ($count > 5 ? ' and ' . ($count - 5) . ' more' : '') . '. Renew ' . ($count === 1 ? 'it' : 'them')
+            . ' now: an expired domain is deleted by the registry.</div>';
     }
 
     public static function registryWatch(): RegistryWatch
@@ -267,7 +446,8 @@ final class Module
         try {
             $settings = self::settings();
             if (!$settings) { return ''; }
-            $status = self::monitor()->tokenStatus($settings);
+            $monitor = self::monitor();
+            $status = $monitor->tokenStatus($settings);
             $html = '';
             $balance = self::balanceMonitor()->status($settings);
             if (in_array($balance['level'], ['low', 'critical', 'configuration'], true) || !empty($balance['error']) || !empty($balance['stale'])) {
@@ -285,6 +465,13 @@ final class Module
                 }
                 $html .= '</div>';
             }
+            $login = $monitor->loginStatus($settings);
+            if ($login) {
+                $html .= '<div class="alert alert-danger"><strong>Gateway SRS:</strong> ' . self::escape($login['message'])
+                    . ' Last checked ' . gmdate('Y-m-d H:i', (int) $login['checked_at']) . ' UTC.</div>';
+            }
+            $html .= self::apiHealthNotice($settings);
+            $html .= self::renewalNotice($settings);
             $html .= self::registryNotice($settings);
             $release = (new RuntimeState())->read('release');
             if (!empty($release['version']) && version_compare($release['version'], self::version()['version'], '>')) {

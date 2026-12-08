@@ -1,9 +1,11 @@
 # Gateway SRS registrar module for WHMCS
 
-Gateway SRS integrates domain registration, renewal, transfer, contacts, nameservers and pricing with WHMCS, with DNSSEC self-service, lifecycle and premium-price safeguards, account balance monitoring, JWT authentication and signed admin updates. Version 5.2 links each domain page to the client's hosting, email and other services on that domain. Version 5.1 checked registrations and renewals that time out before they can be repeated, and explained registry errors with the registry's own reason and a transaction reference. Version 5.0 fixed DNSSEC and Domain Lock on WHMCS 9.1, made the Contacts and Auth Code pages much faster, added **Generate new code** for auth codes and registry-404 alerts, and operates in **USD** only. See the [release notes](https://github.com/DNS-Africa/WHMCS-Gateway_SRS/releases) for the full list.
+Gateway SRS integrates domain registration, renewal, transfer, contacts, nameservers and pricing with WHMCS, with DNSSEC self-service, lifecycle and premium-price safeguards, account balance monitoring, JWT authentication and signed admin updates. Version 5.3 shows each domain's expiry lifecycle on the domain page, with what renewing costs at each stage, and alerts administrators when domain commands are not reaching the registry: an unreachable API, a rejected login, or a domain that is paid in WHMCS but not renewed at the registry. Version 5.2 linked each domain page to the client's hosting, email and other services on that domain. Version 5.1 checked registrations and renewals that time out before they can be repeated, and explained registry errors with the registry's own reason and a transaction reference. Version 5.0 fixed DNSSEC and Domain Lock on WHMCS 9.1, made the Contacts and Auth Code pages much faster, added **Generate new code** for auth codes and registry-404 alerts, and operates in **USD** only. See the [release notes](https://github.com/DNS-Africa/WHMCS-Gateway_SRS/releases) for the full list.
 
 > [!WARNING]
 > **Test each release in your OTE environment before installing it on a live WHMCS.** Install it on a WHMCS that uses your Gateway SRS OTE account, check domain management (DNSSEC, Domain Lock, Contacts, Auth Code), the setup page and low-funds alerts, and only then upgrade production. Confirm your Gateway SRS account reports its balance in USD before upgrading from 4.x.
+
+**Help and how-tos:** step-by-step guides, such as [enabling the Gateway SRS Manager addon](docs/manager-addon.md) and [selling premium domains](docs/premium-domains.md), are in [docs/](docs/README.md) and on the [wiki](https://github.com/DNS-Africa/WHMCS-Gateway_SRS/wiki).
 
 ## Requirements and installation
 
@@ -16,10 +18,10 @@ Download the latest stable `gateway_srs.zip` from [GitHub Releases](https://gith
 
 How to upgrade depends on the installed version:
 
-| Installed | Upgrade to 5.2 |
+| Installed | Upgrade to 5.3 |
 | --- | --- |
-| 5.1.x, 5.0.x or 4.2.x | **Gateway SRS Manager → Install latest stable release** (registrar directory only). |
-| 4.1.x | Install **both directories manually**: 5.2 needs companion manager 1.1.0 (manager API 2), which the 4.1 updater refuses. |
+| 5.2.x, 5.1.x, 5.0.x or 4.2.x | **Gateway SRS Manager → Install latest stable release** (registrar directory only). |
+| 4.1.x | Install **both directories manually**: 5.3 needs companion manager 1.1.0 (manager API 2), which the 4.1 updater refuses. |
 | 4.0.x or older | Install **both directories manually**; these versions have no updater. |
 
 Future registrar-only updates preserve the manager's recovery bootstrap. Keep the administrator directory name configured in WHMCS; the module uses relative admin links and does not assume it is named `admin`.
@@ -67,7 +69,7 @@ Once a day, and after you save the registrar settings, the module sends the Gate
 
 It is sent again straight away when one of those values changes, for example after an upgrade. The report fails silently: it gives up after 10 seconds, never affects registrar operations or settings validation, and writes nothing to the Module Log unless **Debug** is on. The report is part of the module and has no setting to turn it off.
 
-API requests also identify themselves with a `User-Agent` such as `GatewaySRS-WHMCS/5.2.0 WHMCS/8.13.1 PHP/8.3.14`. The GitHub release check is unchanged and does not send WHMCS or PHP versions.
+API requests also identify themselves with a `User-Agent` such as `GatewaySRS-WHMCS/5.3.0 WHMCS/8.13.1 PHP/8.3.14`. The GitHub release check is unchanged and does not send WHMCS or PHP versions.
 
 ## Account balance and low-funds alerts
 
@@ -78,6 +80,42 @@ The module operates in **USD**; there is no currency setting. In the registrar c
 Daily cron and **Check now** fetch balances. Administrators receive a low warning, an urgent critical warning on escalation, and a recovery email once available credit rises above the low threshold. Each severity is sent once per incident; successful recovery resets the incident. Failed email delivery is retried. Recipients need WHMCS system emails enabled. No balance or funding information is shown to clients.
 
 Snapshots and email history are scoped to the selected environment and credentials. A failed API request preserves the last successful balance with an explicit error, without treating it as zero or sending a recovery email. Snapshots older than two days are marked out of date. A currency mismatch raises a configuration notice instead of comparing amounts in different currencies. These settings do not change the portal's separate balance-threshold notification policy.
+
+Step by step: [Set low-balance alerts](docs/low-funds-alerts.md).
+
+## Connection, login and renewal alerts
+
+The module tells administrators when domain commands are not reaching the registry. These alerts need no setting; they use the WHMCS daily cron, system administrator emails and the private state directory.
+
+| Situation | Detected | Alert |
+| --- | --- | --- |
+| The API cannot be reached | A request gets no answer (DNS, refused, TLS, timeout) or HTTP 502, 503 or 504 | Activity Log entry at the first failure. After 15 minutes and three failed requests: one urgent email and a red admin notice, then one email when the API answers again |
+| The saved login is rejected | Daily cron and **Check now**, for username and password authentication (HTTP 401 or 403) | One urgent email per incident and a red admin notice until a check or a settings save signs in |
+| A paid domain is not renewed | Daily cron: a renewal invoice paid in the last 180 days, and a registry expiry date that has passed or is within 7 days | One urgent digest email listing new domains, an Activity Log entry for each, and a red admin notice until each domain is renewed |
+
+Outage and renewal state is kept per account mode. Failed alert emails are retried. The paid-renewal check looks up at most 50 domains a day, soonest expiry first, and reads `tbldomains`, `tblinvoiceitems` and `tblinvoices` without changing them.
+
+A renewal or transfer is recorded as done only when the reply carries the registry's result. An empty or unrecognised HTTP 200, for example from a proxy between WHMCS and the API, is returned to WHMCS as an error. An empty reply to a registration is checked against the account before it is reported either way.
+
+Step by step: [Respond to connection and renewal alerts](docs/connection-alerts.md).
+
+## Domain lifecycle
+
+A Gateway SRS domain's page shows where the domain is in its expiry lifecycle: the registered period, then each stage the registry applies after expiry (for co.za: grace period, suspended, redemption period), with its length, start date, whether the domain is in the zone, and whether it can still be renewed or must be restored, ending with the deletion date. The summary above the timeline says whether the domain resolves today and when that changes.
+
+Clients see it on the domain overview. Administrators see a **Domain lifecycle** row on the client's domain tab. The stages and dates come from Gateway SRS; the auto-renew line reflects the domain's WHMCS auto-renew setting.
+
+Prices are what the client pays in WHMCS, priced the way the WHMCS domain renewal page prices them, never the Gateway SRS cost:
+
+- **Renewal price.** The extension's renewal price in **Configuration → System Settings → Domain Pricing**, in the client's currency and client group, for the shortest period offered.
+- **After the expiry date.** WHMCS adds the extension's grace period fee during its grace period, then the redemption fee as well during its redemption grace period. Fees are converted from your default currency.
+- **Past both periods.** WHMCS no longer offers the renewal, so the stage shows **Not renewable online**; clients are told to contact support, and admins are pointed to the extension's grace and redemption periods. WHMCS's default grace period for .za extensions is 0 days and redemption is off until you set it, so set both if clients should renew after expiry. To match the registry, take the stage lengths from the domain's timeline: the grace period covers the stages that renew (one day less, because WHMCS counts the expiry date itself as a registered day) and the redemption grace period covers the redemption stage.
+
+While WHMCS still offers the renewal, the client sees a **Renew at …** button, or **Restore at …** during redemption, that opens the WHMCS renewal page. Renewing during redemption restores the domain at the registry. Premium domains, whose renewal WHMCS prices from the registrar's quote, and extensions without a renewal price in the client's currency are shown without prices.
+
+It is left out for domains that are pending or transferred away, and when Gateway SRS cannot be reached. The client view is returned from the `ClientAreaDomainDetailsOutput` hook: the stock WHMCS themes print it under the domain overview, and a custom theme must print `$hookOutput` in `clientareadomaindetails.tpl` to show it.
+
+Step by step: [Show clients their domain lifecycle](docs/domain-lifecycle.md).
 
 ## DNSSEC self-service
 
@@ -116,6 +154,8 @@ Premium costs are in **USD**, so keep USD present in WHMCS for saved premium cos
 
 The current API contract only provides a verifiable one-year premium quote, so longer premium terms are blocked. Its renewal and transfer EPP builders support fee agreements, not charge agreements: **charge-only premium renewals and transfers are blocked** until the API supplies a fee quote or adds enforceable charge support. Registration supports either extension. Standard domains without pricing extensions retain normal EPP behavior. These safeguards do not automatically reprice or approve a customer's order.
 
+To set up premium lookups, markup and USD pricing in WHMCS, and to fix premium orders placed outside the cart, follow [Sell premium domains](docs/premium-domains.md).
+
 ## Admin updates and recovery
 
 The **Install latest stable release** button appears for a newer compatible release with all signed assets. Installation independently retrieves fresh release metadata and verifies the publisher signature, ZIP checksum and every file checksum. It rejects unexpected paths, symlinks, duplicate names, oversized archives and runtime/manager incompatibility. Unsigned older releases remain available through the manual download link.
@@ -144,8 +184,10 @@ Create it for the PHP worker with permissions 0700. Cron and web PHP must use th
 
 ## Domain configuration and troubleshooting
 
-Select Gateway SRS for automatic registration under **Domain Pricing**. Use **Utilities → Registrar TLD Sync** to import standard current registration, renewal and transfer costs. Premium/special product prices are excluded from ordinary cost imports. Current pricing imports retain the module's one-year term limit; review TLD-specific registration terms in WHMCS.
+Select Gateway SRS for automatic registration under **Domain Pricing**. Use **Utilities → Registrar TLD Sync** to import standard current registration, renewal and transfer costs. With **Sync Redemption/Grace Fee**, it also imports the redemption fee and sets the redemption period to how long Gateway SRS lets a domain be restored; set the grace period by hand, because WHMCS imports one only with a grace fee. Premium/special product prices are excluded from ordinary cost imports. Current pricing imports retain the module's one-year term limit; review TLD-specific registration terms in WHMCS.
 
-Debug mode logs HTTP method, status and retry metadata to **Utilities → Logs → Module Log**. Passwords, JWTs, authorization headers, request bodies, response bodies and contacts are not logged. A network failure during a purchase does not prove the purchase failed: check the domain's state before retrying registration, renewal or transfer.
+Step by step: [Sync your price list](docs/price-sync.md).
+
+Debug mode logs HTTP method, status and retry metadata to **Configuration → System Logs → Module Log**. Passwords, JWTs, authorization headers, request bodies, response bodies and contacts are not logged. Connection errors name the cause and the cURL error number, and say whether the request can have reached the registry. When it can, a network failure during a purchase does not prove the purchase failed: check the domain's state before retrying registration, renewal or transfer. Outages are also written to the Activity Log, which needs no debug setting. Sync errors caused by the connection start with `cURL error:`.
 
 [Registry API](https://api.gatewaysrs.com/api/docs/) · [Portal API](https://api.gatewaysrs.com/portal/docs/) · [Support](mailto:support@dns.business)

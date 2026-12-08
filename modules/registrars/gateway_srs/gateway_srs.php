@@ -23,7 +23,7 @@
 
     require_once __DIR__ . '/lib/bootstrap.php';
 
-    use \WHMCS\Module\Registrar\gateway_srs\{Module, PremiumPricing, Lifecycle, DnssecPage, RegistryWatch};
+    use \WHMCS\Module\Registrar\gateway_srs\{Module, PremiumPricing, Lifecycle, LifecycleView, DnssecPage, RegistryWatch};
     use \WHMCS\Module\Registrar\gateway_srs\RuntimeState;
     use \WHMCS\Module\Registrar\gateway_srs\RestAPIException;
 
@@ -157,6 +157,8 @@
         } catch (\Throwable $e) {
             throw new InvalidConfiguration($e->getMessage());
         }
+        // The login just worked: drop a rejected-login warning now instead of leaving it up until the next daily check.
+        try { Module::monitor()->loginAccepted($params); } catch (\Throwable $e) { /* the warning clears with the next check */ }
         // Keep the old name migration idempotent and restricted to known legacy names.
         $state = new RuntimeState();
         $lock = $state->lock('legacy-migration');
@@ -1140,7 +1142,7 @@
             return $result;
         } catch (\Throwable $e) {
             // A 404 or an authentication failure is not evidence that the domain transferred away.
-            return ['error' => $e->getMessage()];
+            return ['error' => Module::syncError($e)];
         }
     }
 
@@ -1241,7 +1243,7 @@
             $domain = $params['sld'] . '.' . ltrim($params['tld'], '.');
             return Lifecycle::transfer(Module::api($params), $domain);
         } catch (\Throwable $e) {
-            return ['error' => $e->getMessage()];
+            return ['error' => Module::syncError($e)];
         }
     }
 
@@ -1515,7 +1517,8 @@
     function gateway_srs_GetTldPricing($params)
     {
         try {
-            $rows = Module::api($params)->tld_pricing();
+            $api = Module::api($params);
+            $rows = $api->tld_pricing();
             $grouped = [];
             foreach ($rows as $row) {
                 if (!isset($row['tld'], $row['action'], $row['price'], $row['currency']) || !is_numeric($row['price'])) {
@@ -1532,13 +1535,22 @@
                 $grouped[$tld]['currency'] = $row['currency'];
                 $grouped[$tld][$action] = (float) $row['price'];
             }
+            $grouped = array_filter($grouped, static fn ($prices) => isset($prices['new']));
+            // The redemption grace period from each zone's expiry stages; optional, like the redemption fee. WHMCS
+            // imports a grace period only with a grace fee, and renewing in the grace period costs the normal renewal.
+            $redemption = [];
+            foreach ($api->zone_lifecycles(array_keys($grouped)) as $zone => $stages) {
+                $redemption[$zone] = LifecycleView::redemptionDays($stages);
+            }
             $results = new \WHMCS\Results\ResultsList();
             foreach ($grouped as $tld => $prices) {
-                if (!isset($prices['new'])) { continue; }
                 $item = (new ImportItem())->setExtension($tld)->setMinYears(1)->setMaxYears(1)
                     ->setRegisterPrice($prices['new'])->setRenewPrice($prices['renew'] ?? null)
                     ->setTransferPrice($prices['transfer'] ?? null)->setRedemptionFeePrice($prices['redeem'] ?? null)
                     ->setCurrency($prices['currency'])->setEppRequired(!in_array($tld, ['co.za', 'net.za', 'org.za', 'web.za'], true));
+                if (($days = $redemption[strtolower($tld)] ?? null) !== null) {
+                    $item->setRedemptionFeeDays($days);
+                }
                 $results[] = $item;
             }
             return $results;
@@ -1589,9 +1601,13 @@
                 . ' (' . Module::escape($service['status']) . ')';
         }
         $relatedField = $related ? ['Related services' => implode('<br>', $related)] : [];
-        if (!Module::canManage()) { return $relatedField; }
+        // Where the domain is between registration and deletion. Like the links above it shows nothing about the
+        // registrar account, so every admin who can open the domain sees it. Empty when the registry has no timeline.
+        $lifecycle = LifecycleView::admin((int) ($params['domainid'] ?? 0));
+        $lifecycleField = $lifecycle !== '' ? ['Domain lifecycle' => $lifecycle] : [];
+        if (!Module::canManage()) { return $relatedField + $lifecycleField; }
         $fields = $relatedField + ['DNSSEC' => '<a href="addonmodules.php?module=gateway_srs_manager&amp;domainid='
-            . (int) ($params['domainid'] ?? 0) . '">Manage DNSSEC records</a>'];
+            . (int) ($params['domainid'] ?? 0) . '">Manage DNSSEC records</a>'] + $lifecycleField;
         // These params carry only the domain, not the module settings that select the account environment.
         $settings = Module::settings();
         $missing = $settings ? Module::registryMissingFor($settings, ($params['sld'] ?? '') . '.' . ltrim($params['tld'] ?? '', '.')) : null;

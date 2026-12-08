@@ -1,5 +1,63 @@
 # Changelog
 
+## 5.3.0 — 2026-12-08
+
+> [!WARNING]
+> **Test this release in your OTE environment before installing it on a live WHMCS.** Install it on a WHMCS that uses the Gateway SRS OTE account, renew a test domain, open a domain's page in the client area and the admin area to check its lifecycle, let the daily cron run once and read any alert email it sends, and only then upgrade production.
+
+5.3.0 tells your administrators when domain commands are not reaching the registry: when the Gateway SRS API cannot be reached, when the saved login is rejected, and when a domain has a paid renewal invoice but is not renewed at the registry. It also shows clients and staff each domain's expiry lifecycle on the domain page, with what renewing costs at each stage, and stops an empty reply from being recorded as a successful renewal.
+
+**How to upgrade**
+
+| Installed version | Upgrade to 5.3.0 |
+| --- | --- |
+| 5.2.x, 5.1.x, 5.0.x or 4.2.x | **Addons → Gateway SRS Manager → Check now → Install latest stable release.** Only the registrar folder changes; Gateway SRS Manager stays at 1.1.0. |
+| 4.1.x | Install the full ZIP manually, replacing **both** module folders: 5.3.0 needs Gateway SRS Manager 1.1.0, which the 4.1 updater cannot install. |
+| 4.0.x or older | Install the full ZIP manually; these versions have no updater. |
+
+Upgrading from 4.x? Read the 5.0.0 notes below as well: 5.0 operates in USD only.
+
+**After you upgrade**
+
+- The first daily cron may email a list of domains whose renewal was paid but never reached the registry. These are real: renew them straight away.
+- Check that at least one administrator role has **System Emails** turned on (**Configuration → System Settings → Administrator Roles**), or nobody receives the alerts.
+- To let clients renew online after the expiry date for as long as the registry allows, set each extension's grace and redemption periods in **Domain Pricing**. The help page **Show clients their domain lifecycle** shows how. The price list sync can set the redemption period for you.
+- A custom client area theme must print `$hookOutput` on its domain details template for clients to see the lifecycle. The stock themes do.
+
+**Alerts when domain commands are not reaching the registry**
+
+- **API outage alert.** When the Gateway SRS API has not answered for 15 minutes and at least three requests have failed, administrators get one urgent email and a red notice on admin pages, with the cause: DNS, refused connection, TLS, timeout or a gateway error (HTTP 502, 503 or 504). One more email follows when the API answers again. The start and end of every outage, however short, are written to the WHMCS **Activity Log**, so they are on record when the Module Log is off.
+- **Rejected login alert for username and password installations.** The daily cron and **Check now** sign in with the saved login. If Gateway SRS refuses it, administrators get one urgent email and a red admin notice until the login works again. Until now only JWT installations had this check. An API that cannot be reached is not reported as a wrong password.
+- **Paid but not renewed.** The daily cron compares renewal invoices paid in the last 180 days with the registry's own expiry dates. A domain whose registry expiry date has passed or is within 7 days is reported in one urgent digest email, in the Activity Log and in a red admin notice that links to the domain, until it is renewed. This catches renewals that WHMCS never sent, which leave no error anywhere. Each domain is emailed once; up to 50 domains are checked a day, soonest expiry first.
+- These alerts need no setting. They go to administrators whose role has **System Emails** turned on, and they need the WHMCS daily cron. The new help page **Respond to connection and renewal alerts** explains each one and what to do.
+
+**Domain lifecycle on the domain page**
+
+- **Client area.** The domain overview shows a **Domain lifecycle** section. A summary says whether the domain is in the zone and resolves today, and when that changes. Below it are the domain's **Auto Renew** setting and a timeline: the registered period, then each stage the registry applies after expiry (for co.za: grace period, suspended, redemption period) with its length and start date, whether the domain is in the zone, whether it can still be renewed or must be restored, and the date it is deleted. A **Renew at …** button, or **Restore at …** during redemption, opens the WHMCS renewal page. Renewing during redemption restores the domain.
+- **Admin area.** The client's domain tab shows the same timeline in a **Domain lifecycle** row, with the prices but no button.
+- **Prices.** Each stage shows what the client pays in WHMCS: the extension's renewal price in the client's currency and client group, plus the grace or redemption fee from **Domain Pricing**. Once WHMCS's grace and redemption periods for the extension have passed, the stage says **Not renewable online**. Premium domains are shown without prices.
+- The stages and dates come from Gateway SRS. If it can't be reached, the domain page shows without the timeline. The client view uses the `ClientAreaDomainDetailsOutput` hook. The new help page **Show clients their domain lifecycle** explains the view and how to set the periods.
+
+**Price list sync sets the redemption period**
+
+- With **Sync Redemption/Grace Fee** on, **Utilities → Registrar TLD Sync** now also sets each extension's redemption period to how long Gateway SRS lets a domain be restored, next to the redemption fee it already imported.
+- Set the grace period by hand: WHMCS imports a grace period only with a grace fee, and Gateway SRS charges nothing extra for renewing in it.
+- If Gateway SRS can't supply an extension's redemption period, its prices are still imported and the period is left as it is. The sync takes a few seconds longer.
+
+**Renewals and transfers need the registry's confirmation**
+
+- A renewal or transfer is now recorded as done only when the reply carries the registry's result. An HTTP 200 with an empty or unrecognised body, for example a page from a proxy between WHMCS and the API, used to be accepted as success; it is now returned as an error asking you to check the domain in the portal.
+- An empty reply to a registration is checked against your account, like a timeout: WHMCS records the registration only if the domain is now yours.
+
+**Connection errors that say what went wrong**
+
+- "Cannot connect to Gateway SRS" now names the cause and the cURL error number, for example *DNS could not resolve the API host name (cURL error 6)*. It also says whether anything was sent: when the connection was never set up, it is safe to retry; when the request went out and no answer came back, the registry may have processed it and the message asks you to check the domain first.
+- The Module Log entry for a failed request now includes the cause and the cURL error number.
+- Domain sync and transfer sync errors caused by the connection start with `cURL error:`, the prefix WHMCS's domain sync looks for to stop calling a registrar that is down instead of waiting for a timeout on every domain.
+- Saving working registrar settings clears a rejected-login notice straight away.
+
+Compatibility: the automated tests pass on PHP 8.1 to 8.5. Requirements are unchanged from 5.0.0: WHMCS 8.6 or later and PHP 8.1 or later.
+
 ## 5.2.0 — 2026-11-14
 
 > [!WARNING]
